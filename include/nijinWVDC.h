@@ -31,6 +31,13 @@ enum class CodecFamily : uint8_t {
     Arw6 = 2
 };
 
+enum class ScaleProvenance : uint8_t {
+    Unknown = 0,
+    ContainerExplicit = 1,
+    CodestreamDerived = 2,
+    CallerSupplied = 3
+};
+
 struct TrackChunkSpan {
     uint64_t offset = 0;
     uint32_t sample_count = 0;
@@ -271,6 +278,7 @@ struct WaveletQuantProfile {
 
     float black_ref = 0.0f;
     float white_ref = 16383.0f;
+    ScaleProvenance scale_provenance = ScaleProvenance::Unknown;
 
     // Spatial row granularity in output Bayer rows (e.g. 4 for TicoRAW, 8 for ARW6).
     uint32_t row_step = 4u;
@@ -317,7 +325,12 @@ struct DecodedFrameInfo {
     uint32_t output_height = 0;
     uint32_t offset_x = 0;
     uint32_t offset_y = 0;
-    uint16_t bit_depth = 14;
+    uint16_t bit_depth = 14;         // Linear pixel code bit depth (e.g. 14 -> 16383)
+    uint16_t storage_bits = 16;      // Container sample storage width in bits (uint16 = 16)
+    uint16_t code_bit_depth = 16;    // Internal wavelet companded domain bit depth
+    uint16_t derived_black_level = 0;
+    uint32_t linear_white_level = 16383u;
+    ScaleProvenance scale_provenance = ScaleProvenance::Unknown;
     uint8_t cfa_pattern[4] = {0, 1, 1, 2};
     bool has_meta = false;
     NevFrameMeta meta;

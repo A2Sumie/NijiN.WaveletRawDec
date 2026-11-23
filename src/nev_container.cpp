@@ -960,7 +960,14 @@ bool parse_nev_clip_reader(
                 meta.codestream_size = sz32;
                 meta.width = jxs.width;
                 meta.height = jxs.height;
-                meta.bit_depth = (jxs.out_bitdepth > 0) ? static_cast<uint16_t>(jxs.out_bitdepth) : 14;
+                const int lin_bd = (jxs.in_bitdepth > 0) ? jxs.in_bitdepth
+                                 : ((jxs.cdt_depth > 0) ? jxs.cdt_depth : 14);
+                meta.bit_depth = static_cast<uint16_t>(lin_bd);
+                if (jxs.offset_16 > 0 && jxs.out_bitdepth >= lin_bd) {
+                    const uint16_t blk = static_cast<uint16_t>(jxs.offset_16 >> (jxs.out_bitdepth - lin_bd));
+                    meta.black[0] = meta.black[1] = meta.black[2] = meta.black[3] = blk;
+                    meta.has_black = true;
+                }
                 clip.has_single_frame_meta = true;
                 clip.single_frame_meta = meta;
                 return true;

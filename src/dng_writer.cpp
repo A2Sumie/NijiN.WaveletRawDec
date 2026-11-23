@@ -133,7 +133,7 @@ bool lookup_sony_d65_colormatrix(std::string_view model, double out_cm[9]) {
         {"ilce-7m4",  {0.7460, -0.2365, -0.0588, -0.5687, 1.3442, 0.2474, -0.0624, 0.1156, 0.6584}},
         {"ilce-7cr",  {0.8200, -0.2976, -0.0719, -0.4296, 1.2053, 0.2532, -0.0429, 0.1282, 0.5774}},
         {"ilce-7cm2", {0.7460, -0.2365, -0.0588, -0.5687, 1.3442, 0.2474, -0.0624, 0.1156, 0.6584}},
-        {"ilce-1m2",  {1.0279, -0.3899, -0.1462, -0.7108, 1.6980, -0.0168, -0.0168, 0.0544, 0.6116}},
+        {"ilce-1m2",  {1.0058, -0.4074, -0.0932, -0.4777, 1.2731, 0.2274, -0.0544, 0.1282, 0.6102}},
         {"ilce-1",    {0.8161, -0.2947, -0.0739, -0.4811, 1.2668, 0.2389, -0.0437, 0.1229, 0.6524}},
         {"ilce-9m3",  {0.9811, -0.3908, -0.0752, -0.3704, 1.1577, 0.2417, -0.0073, 0.0950, 0.5980}},
         {"zv-e1",     {0.6912, -0.2127, -0.0469, -0.4470, 1.2175, 0.2587, -0.0398, 0.1478, 0.6492}},
@@ -166,7 +166,20 @@ void populate_dng_options_common(
                      : static_cast<uint16_t>((1u << opts.bit_depth) - 1u);
 
     if (meta.has_black) {
-        std::memcpy(opts.black, meta.black, sizeof(opts.black));
+        if (apply_active_crop && meta.has_crop &&
+            meta.crop[2] > 0 && meta.crop[3] > 0 &&
+            static_cast<uint32_t>(meta.crop[0]) + meta.crop[2] <= opts.width &&
+            static_cast<uint32_t>(meta.crop[1]) + meta.crop[3] <= opts.height) {
+            const uint32_t dy = meta.crop[1] & 1u;
+            const uint32_t dx = meta.crop[0] & 1u;
+            for (uint32_t ry = 0; ry < 2u; ++ry) {
+                for (uint32_t rx = 0; rx < 2u; ++rx) {
+                    opts.black[ry * 2u + rx] = meta.black[((ry ^ dy) * 2u) + (rx ^ dx)];
+                }
+            }
+        } else {
+            std::memcpy(opts.black, meta.black, sizeof(opts.black));
+        }
     }
 
     if (override_orientation >= 1 && override_orientation <= 8) {
@@ -257,7 +270,9 @@ void build_dng_options_from_clip_and_frame(
     uint16_t override_orientation,
     DngWriteOptions& opts) {
     opts = DngWriteOptions();
-    uint16_t bd = static_cast<uint16_t>(jxs.cdt_depth > 0 ? jxs.cdt_depth : meta.bit_depth);
+    const int lin_bd = (jxs.in_bitdepth > 0) ? jxs.in_bitdepth
+                     : ((jxs.cdt_depth > 0) ? jxs.cdt_depth : static_cast<int>(meta.bit_depth));
+    uint16_t bd = static_cast<uint16_t>(lin_bd > 0 ? lin_bd : 14);
     populate_dng_options_common(
         clip, meta, jxs.width, jxs.height, bd, apply_active_crop, override_orientation, opts);
     if (!meta.has_black && jxs.offset_16 > 0 && jxs.out_bitdepth >= opts.bit_depth) {

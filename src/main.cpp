@@ -903,10 +903,14 @@ int main(int argc, char** argv) {
             nijinwvdc::TicoRawInfo jxs;
             jxs.width = static_cast<uint16_t>(dec_info.coded_width);
             jxs.height = static_cast<uint16_t>(dec_info.coded_height);
+            jxs.in_bitdepth = dec_info.bit_depth;
             jxs.cdt_depth = dec_info.bit_depth;
-            jxs.out_bitdepth = dec_info.bit_depth;
+            jxs.out_bitdepth = (dec_info.code_bit_depth > 0) ? dec_info.code_bit_depth : dec_info.bit_depth;
             nijinwvdc::build_dng_options_from_clip_and_frame(
                 clip, dec_info.meta, jxs, active_crop, override_orientation, opts);
+            if (!dec_info.meta.has_black && dec_info.derived_black_level > 0u) {
+                opts.black[0] = opts.black[1] = opts.black[2] = opts.black[3] = dec_info.derived_black_level;
+            }
         }
         opts.width = dec_info.output_width;
         opts.height = dec_info.output_height;

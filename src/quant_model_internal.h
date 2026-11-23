@@ -289,7 +289,7 @@ consteval TicoSubbandWeightTable make_ticoraw_subband_weights() noexcept {
                     eval_sparse_walsh(rk_l[c], rk_c[c], a_yh, a_yh, out);
                 } else {
                     out.scale_bin = (vl == 0 && hl <= 3) ? static_cast<uint32_t>(hl) : 4u;
-                    eval_sparse_walsh(rk_l[c], rk_c[c], ay_v[vl], ax_v[hl], out);
+                    eval_sparse_walsh(rk_l[c], rk_c[c], ay_v[vl], (vl == 0) ? ax_v[hl] : ay_v[hl], out);
                 }
             }
         }

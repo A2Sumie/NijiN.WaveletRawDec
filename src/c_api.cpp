@@ -780,6 +780,7 @@ nijin_status_t nijin_dng_options_from_clip(
             nijinwvdc::TicoRawInfo jxs;
             jxs.width = static_cast<uint16_t>(decoded->coded_width);
             jxs.height = static_cast<uint16_t>(decoded->coded_height);
+            jxs.in_bitdepth = decoded->bit_depth;
             jxs.cdt_depth = decoded->bit_depth;
             jxs.out_bitdepth = decoded->bit_depth;
             nijinwvdc::build_dng_options_from_clip_and_frame(

@@ -253,12 +253,16 @@ bool probe_codestream_dims(
     uint32_t& coded_w,
     uint32_t& coded_h,
     uint16_t& bit_depth,
+    uint16_t& code_bit_depth,
+    uint16_t& derived_black,
     bool& is_single_a000_tile,
     std::string& err) {
     codec_out = CodecFamily::Unknown;
     coded_w = 0;
     coded_h = 0;
     bit_depth = 14;
+    code_bit_depth = 16;
+    derived_black = 0;
     is_single_a000_tile = false;
     if (!data || len < 8) {
         err = "Empty or truncated raw wavelet codestream";
@@ -272,7 +276,14 @@ bool probe_codestream_dims(
         codec_out = CodecFamily::TicoRaw;
         coded_w = jxs.width;
         coded_h = jxs.height;
-        bit_depth = (jxs.out_bitdepth > 0) ? static_cast<uint16_t>(jxs.out_bitdepth) : 14;
+        const int lin_bd = (jxs.in_bitdepth > 0) ? jxs.in_bitdepth
+                         : ((jxs.cdt_depth > 0) ? jxs.cdt_depth
+                         : ((jxs.out_bitdepth > 0 && jxs.out_bitdepth <= 14) ? jxs.out_bitdepth : 14));
+        bit_depth = static_cast<uint16_t>(lin_bd);
+        code_bit_depth = (jxs.out_bitdepth > 0) ? static_cast<uint16_t>(jxs.out_bitdepth) : bit_depth;
+        if (jxs.offset_16 > 0 && jxs.out_bitdepth >= lin_bd) {
+            derived_black = static_cast<uint16_t>(jxs.offset_16 >> (jxs.out_bitdepth - lin_bd));
+        }
         return true;
     }
     if (len >= 16 && std::memcmp(data, "A000", 4) == 0) {
@@ -284,6 +295,8 @@ bool probe_codestream_dims(
         coded_w = arw.width;
         coded_h = arw.height;
         bit_depth = arw.bit_depth;
+        code_bit_depth = arw.internal_depth;
+        derived_black = 512;
         is_single_a000_tile = true;
         return true;
     }
@@ -296,6 +309,8 @@ bool probe_codestream_dims(
         coded_w = arw.width;
         coded_h = arw.height;
         bit_depth = arw.bit_depth;
+        code_bit_depth = arw.internal_depth;
+        derived_black = 512;
         is_single_a000_tile = false;
         return true;
     }
@@ -914,6 +929,8 @@ struct DecoderSession::Impl {
         uint32_t coded_w = 0;
         uint32_t coded_h = 0;
         uint16_t bd = 14;
+        uint16_t code_bd = 16;
+        uint16_t derived_blk = 0;
         bool single_a000 = false;
     };
 
@@ -951,15 +968,18 @@ struct DecoderSession::Impl {
         info_out = DecodedFrameInfo();
         CodecFamily codec = CodecFamily::Unknown;
         uint32_t coded_w = 0, coded_h = 0;
-        uint16_t bd = 14;
+        uint16_t bd = 14, code_bd = 16, derived_blk = 0;
         bool single_a000 = false;
         if (pre_probed != nullptr) {
             codec = pre_probed->codec;
             coded_w = pre_probed->coded_w;
             coded_h = pre_probed->coded_h;
             bd = pre_probed->bd;
+            code_bd = pre_probed->code_bd;
+            derived_blk = pre_probed->derived_blk;
             single_a000 = pre_probed->single_a000;
-        } else if (!probe_codestream_dims(data, len, codec, coded_w, coded_h, bd, single_a000, err)) {
+        } else if (!probe_codestream_dims(
+                       data, len, codec, coded_w, coded_h, bd, code_bd, derived_blk, single_a000, err)) {
             return false;
         }
 
@@ -1052,27 +1072,33 @@ struct DecoderSession::Impl {
             }
         }
 
+        const uint32_t code_white_derived = (bd > 0u && bd <= 16u) ? ((1u << bd) - 1u) : 16383u;
+        const bool has_explicit_white = (opt_meta != nullptr && opt_meta->white_level > 0u);
+        const uint32_t eff_linear_white = has_explicit_white
+                                              ? static_cast<uint32_t>(opt_meta->white_level)
+                                              : code_white_derived;
+        const ScaleProvenance eff_prov = has_explicit_white
+                                             ? ScaleProvenance::ContainerExplicit
+                                             : ScaleProvenance::CodestreamDerived;
+
         if (opts.want_quant_profile && info_out.quant_profile.available) {
             if (use_crop && (crop_y > 0u || crop_h != coded_h)) {
                 crop_quant_profile_vertical(info_out.quant_profile, crop_y, crop_h);
             }
-            if (opt_meta != nullptr) {
-                float blk = 0.0f;
-                if (opt_meta->has_black) {
-                    blk = 0.25f * static_cast<float>(
-                        static_cast<uint32_t>(opt_meta->black[0]) + opt_meta->black[1] +
-                        opt_meta->black[2] + opt_meta->black[3]);
-                } else if (codec == CodecFamily::Arw6) {
-                    blk = 512.0f;
-                }
-                const uint32_t raw_white = (info_out.quant_profile.nlt_raw_white_adu > 0u)
-                                               ? info_out.quant_profile.nlt_raw_white_adu
-                                               : ((1u << bd) - 1u);
-                const float wht = (opt_meta->white_level > 0u)
-                                      ? static_cast<float>(opt_meta->white_level)
-                                      : static_cast<float>(raw_white);
-                recalibrate_quant_profile_range(info_out.quant_profile, blk, wht);
+            float blk = static_cast<float>(derived_blk);
+            if (opt_meta != nullptr && opt_meta->has_black) {
+                blk = 0.25f * static_cast<float>(
+                    static_cast<uint32_t>(opt_meta->black[0]) + opt_meta->black[1] +
+                    opt_meta->black[2] + opt_meta->black[3]);
             }
+            const uint32_t raw_white = (info_out.quant_profile.nlt_raw_white_adu > 0u)
+                                           ? info_out.quant_profile.nlt_raw_white_adu
+                                           : code_white_derived;
+            const float wht = has_explicit_white
+                                  ? static_cast<float>(opt_meta->white_level)
+                                  : static_cast<float>(raw_white);
+            recalibrate_quant_profile_range(info_out.quant_profile, blk, wht);
+            info_out.quant_profile.scale_provenance = eff_prov;
         }
 
         uint8_t out_cfa[4] = {0, 1, 1, 2};
@@ -1112,6 +1138,11 @@ struct DecoderSession::Impl {
         info_out.offset_x = crop_x;
         info_out.offset_y = crop_y;
         info_out.bit_depth = bd;
+        info_out.storage_bits = 16u;
+        info_out.code_bit_depth = code_bd;
+        info_out.derived_black_level = derived_blk;
+        info_out.linear_white_level = eff_linear_white;
+        info_out.scale_provenance = eff_prov;
         std::memcpy(info_out.cfa_pattern, out_cfa, 4);
         return true;
     }
@@ -1171,7 +1202,8 @@ bool DecoderSession::decode_codestream(
     if (!impl_) impl_.reset(new Impl(0));
     Impl::ProbedHeader probed;
     if (!probe_codestream_dims(
-            data, len, probed.codec, probed.coded_w, probed.coded_h, probed.bd, probed.single_a000, err)) {
+            data, len, probed.codec, probed.coded_w, probed.coded_h,
+            probed.bd, probed.code_bd, probed.derived_blk, probed.single_a000, err)) {
         return false;
     }
     const uint32_t out_w = opts.has_roi ? opts.roi[2] : probed.coded_w;
@@ -1278,7 +1310,8 @@ bool DecoderSession::decode_frame(
     Impl::ProbedHeader probed;
     if (!probe_codestream_dims(
             impl_->packet_buf.data(), impl_->packet_buf.size(),
-            probed.codec, probed.coded_w, probed.coded_h, probed.bd, probed.single_a000, err)) {
+            probed.codec, probed.coded_w, probed.coded_h,
+            probed.bd, probed.code_bd, probed.derived_blk, probed.single_a000, err)) {
         return false;
     }
     uint32_t out_w = probed.coded_w;
@@ -1337,6 +1370,7 @@ void recalibrate_quant_profile_range(
     const float span = std::max(1.0f, white_level - black_level);
     profile.black_ref = black_level;
     profile.white_ref = white_level;
+    profile.scale_provenance = ScaleProvenance::CallerSupplied;
     const float raw_max = static_cast<float>(std::max<uint32_t>(1u, profile.nlt_raw_white_adu));
     const double u_scale = static_cast<double>(profile.nlt_code_max) + 1.0;
 
