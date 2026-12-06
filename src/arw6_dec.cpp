@@ -1461,6 +1461,7 @@ void idwt_2d_level_fallback(
     const ResolutionBox& rb,
     const int16_t* ll_ptr,
     int32_t ll_w,
+    int32_t ll_h,
     int32_t ll_y0,
     std::vector<int16_t>& vert_buf,
     std::vector<int16_t>& next_ll,
@@ -1478,19 +1479,24 @@ void idwt_2d_level_fallback(
         int16_t* vrow = vert_buf.data() + static_cast<size_t>(y - rb.y0) * static_cast<size_t>(rb.w);
         const int32_t half_y = y >> 1;
         if ((y & 1) == 0) {
-            const int16_t* lptr = ll_ptr + static_cast<size_t>(half_y - ll_y0) * static_cast<size_t>(ll_w);
-            const int16_t* hptr = hl.row_ptr(half_y);
             const int32_t copy_l = (ll_w <= rb.w) ? ll_w : rb.w;
-            if (copy_l > 0) std::memcpy(vrow, lptr, static_cast<size_t>(copy_l) * sizeof(int16_t));
+            if (copy_l > 0 && ll_ptr && ll_h > 0 && half_y >= ll_y0 && half_y < ll_y0 + ll_h) {
+                const int16_t* lptr = ll_ptr + static_cast<size_t>(half_y - ll_y0) * static_cast<size_t>(ll_w);
+                std::memcpy(vrow, lptr, static_cast<size_t>(copy_l) * sizeof(int16_t));
+            }
             const int32_t copy_h = (ll_w + hl.w <= rb.w) ? hl.w : (rb.w - ll_w);
-            if (copy_h > 0 && hptr) std::memcpy(vrow + ll_w, hptr, static_cast<size_t>(copy_h) * sizeof(int16_t));
+            if (copy_h > 0 && hl.w > 0 && hl.h > 0 && half_y >= hl.y0 && half_y < hl.y1) {
+                std::memcpy(vrow + ll_w, hl.row_ptr(half_y), static_cast<size_t>(copy_h) * sizeof(int16_t));
+            }
         } else {
-            const int16_t* lptr = lh.row_ptr(half_y);
-            const int16_t* hptr = hh.row_ptr(half_y);
             const int32_t copy_l = (lh.w <= rb.w) ? lh.w : rb.w;
-            if (copy_l > 0 && lptr) std::memcpy(vrow, lptr, static_cast<size_t>(copy_l) * sizeof(int16_t));
+            if (copy_l > 0 && lh.w > 0 && lh.h > 0 && half_y >= lh.y0 && half_y < lh.y1) {
+                std::memcpy(vrow, lh.row_ptr(half_y), static_cast<size_t>(copy_l) * sizeof(int16_t));
+            }
             const int32_t copy_h = (lh.w + hh.w <= rb.w) ? hh.w : (rb.w - lh.w);
-            if (copy_h > 0 && hptr) std::memcpy(vrow + lh.w, hptr, static_cast<size_t>(copy_h) * sizeof(int16_t));
+            if (copy_h > 0 && hh.w > 0 && hh.h > 0 && half_y >= hh.y0 && half_y < hh.y1) {
+                std::memcpy(vrow + lh.w, hh.row_ptr(half_y), static_cast<size_t>(copy_h) * sizeof(int16_t));
+            }
         }
     }
 
@@ -2280,7 +2286,7 @@ bool decode_arw6_codestream_internal(
     const uint32_t w_comp = w >> 1;
     const uint32_t h_half = h >> 1;
 
-    if (tile_x + w > full_w || tile_y + h > full_h) [[unlikely]] {
+    if (tile_x > full_w || w > full_w - tile_x || tile_y > full_h || h > full_h - tile_y) [[unlikely]] {
         err = "ARW6 tile rectangle exceeds target image dimensions";
         return false;
     }
@@ -2402,6 +2408,7 @@ bool decode_arw6_codestream_internal(
     // Stage 2: All-core fused L1-ring vertical-first / horizontal-second 5/3 IDWT on (G_L, R, B).
     // G_H (component 3) is already at max_res=0 and is read directly with zero copy.
     int32_t ll_w[3] = {comps[0].res[0].sb[0].w, comps[1].res[0].sb[0].w, comps[2].res[0].sb[0].w};
+    int32_t ll_h[3] = {comps[0].res[0].sb[0].h, comps[1].res[0].sb[0].h, comps[2].res[0].sb[0].h};
     int32_t ll_y0[3] = {comps[0].res[0].sb[0].y0, comps[1].res[0].sb[0].y0, comps[2].res[0].sb[0].y0};
     const int16_t* ll_ptrs[3] = {
         comps[0].res[0].sb[0].data.data(),
@@ -2420,12 +2427,14 @@ bool decode_arw6_codestream_internal(
 
             const bool can_fuse =
                 (rb.h >= 2 && rb.w >= 2 &&
-                 ll_w[c] > 0 && rb.sb[1].w > 0 &&
+                 ll_w[c] > 0 && ll_h[c] > 0 &&
+                 rb.sb[1].w > 0 && rb.sb[1].h > 0 &&
+                 rb.sb[2].h > 0 && rb.sb[3].h > 0 &&
                  ll_w[c] == rb.sb[2].w && rb.sb[1].w == rb.sb[3].w &&
                  ll_w[c] + rb.sb[1].w == rb.w);
             if (!can_fuse) {
                 idwt_2d_level_fallback(
-                    rb, ll_ptrs[c], ll_w[c], ll_y0[c],
+                    rb, ll_ptrs[c], ll_w[c], ll_h[c], ll_y0[c],
                     arena.fallback_vert, arena.idwt_pong[c], arena.workers[0].horiz_even);
                 continue;
             }
@@ -2459,6 +2468,7 @@ bool decode_arw6_codestream_internal(
             arena.idwt_ping[c].swap(arena.idwt_pong[c]);
             ll_ptrs[c] = arena.idwt_ping[c].data();
             ll_w[c] = comps[c].res[r].w;
+            ll_h[c] = comps[c].res[r].h;
             ll_y0[c] = comps[c].res[r].y0;
         }
     }
@@ -2570,8 +2580,8 @@ bool probe_arw6_codestream(
         err = "ARW6 codestream truncated before 16-byte header";
         return false;
     }
-    if (std::memcmp(data, "A000", 4) != 0) {
-        err = "Missing A000 signature in ARW6 codestream";
+    if (!detail::is_arw6_codestream_magic(data)) {
+        err = "Invalid ARW6 codestream signature";
         return false;
     }
     uint16_t w = rd_be16(data + 8);
@@ -2586,7 +2596,7 @@ bool probe_arw6_codestream(
     uint16_t sub_mask = static_cast<uint16_t>((static_cast<uint16_t>(b14 & 3u) << 8) | b15);
 
     if (num_comps != 3 || decomp_levels != 3 || sub_mask != 0x0200u ||
-        coded_bd < 10u || coded_bd > 16u || w < 2u || half_h < 1u || (w & 1u) != 0u) {
+        coded_bd < 10u || coded_bd > 16u || w < 2u || half_h < 8u || (w & 1u) != 0u) {
         err = "Unsupported ARW6 codestream parameters";
         return false;
     }
@@ -2609,18 +2619,22 @@ bool probe_arw6_strip(
     Arw6Info& info,
     std::string& err) {
     info = Arw6Info();
-    if (!strip_data || strip_len < 0x68) {
-        err = "ARW6 strip smaller than 0x68-byte tile directory";
+    if (!strip_data || strip_len < 32u) {
+        err = "ARW6 strip smaller than minimum tile directory";
         return false;
     }
     uint64_t tile_cnt = rd_le64(strip_data);
-    if (tile_cnt != 1 && tile_cnt != 4) {
+    if (tile_cnt < 1u || tile_cnt > detail::kArw6MaxTiles) {
         err = "Unsupported ARW6 tile count: " + std::to_string(tile_cnt);
         return false;
     }
     uint64_t min_rel = 8ULL + tile_cnt * 24ULL;
+    if (min_rel > strip_len) {
+        err = "ARW6 strip truncated before tile directory end";
+        return false;
+    }
     std::vector<Arw6TileInfo> tiles(static_cast<size_t>(tile_cnt));
-    uint64_t sorted_offs[4] = {};
+    uint64_t sorted_offs[detail::kArw6MaxTiles] = {};
 
     uint32_t full_w = 0;
     uint32_t full_h = 0;
@@ -2632,8 +2646,9 @@ bool probe_arw6_strip(
         ti.y = rd_le32(td + 12);
         ti.width = rd_le32(td + 16);
         ti.height = rd_le32(td + 20);
-        if (ti.rel_offset < min_rel || ti.rel_offset + 16 > strip_len ||
-            ti.width < 2 || ti.height < 2 || (ti.width & 1u) != 0 || (ti.height & 1u) != 0) [[unlikely]] {
+        if (ti.rel_offset < min_rel || ti.rel_offset > strip_len - 16u ||
+            ti.width < 2u || ti.height < 16u || (ti.width & 1u) != 0 || (ti.height & 1u) != 0 ||
+            ti.x > UINT32_MAX - ti.width || ti.y > UINT32_MAX - ti.height) [[unlikely]] {
             err = "Invalid ARW6 tile descriptor at index " + std::to_string(i);
             return false;
         }

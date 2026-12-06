@@ -240,6 +240,26 @@ int main(void) {
     C_CHECK(dinfo.coded_width == 16u && dinfo.coded_height == 16u);
     C_CHECK(dinfo.output_width == 16u && dinfo.output_height == 16u);
 
+    /* "0000" magic bare ARW6 codestream (Sony ILCE-7RM6) must decode identically via C99 ABI */
+    {
+        uint8_t cs_0000[4096];
+        uint16_t bayer_0000[16 * 16];
+        nijin_reader_t* reader_0000 = NULL;
+        nijin_clip_info_t clip_0000;
+        nijin_decoded_info_t dinfo_0000;
+        memcpy(cs_0000, cs, cs_len);
+        memcpy(cs_0000, "0000", 4);
+        reader_0000 = nijin_reader_create();
+        C_CHECK(reader_0000 != NULL);
+        C_CHECK(nijin_reader_open_memory(reader_0000, cs_0000, cs_len) == NIJIN_OK);
+        C_CHECK(nijin_reader_get_clip_info(reader_0000, &clip_0000) == NIJIN_OK);
+        C_CHECK(clip_0000.codec_family == NIJIN_CODEC_ARW6);
+        C_CHECK(strcmp(clip_0000.major_brand, "0000") == 0);
+        C_CHECK(nijin_decoder_decode_frame(dec, reader_0000, 0u, &dopts, bayer_0000, 0u, 16u, &dinfo_0000) == NIJIN_OK);
+        C_CHECK(memcmp(bayer_0000, bayer, sizeof(bayer)) == 0);
+        nijin_reader_destroy(reader_0000);
+    }
+
     /* Insufficient height capacity must be rejected cleanly */
     C_CHECK(nijin_decoder_decode_frame(dec, reader_cb, 0u, &dopts, bayer, 0u, 8u, &dinfo) == NIJIN_ERR_BUFFER_TOO_SMALL);
 

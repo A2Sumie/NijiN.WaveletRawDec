@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
+#include "codec_internal.h"
 #include "focus_meta_internal.h"
 #include "tiff_internal.h"
 
@@ -214,28 +215,29 @@ bool parse_sony_arw_tiff_reader(
         }
 
         if (comp == 32766 && (phot == 32803 || phot == 0) && raw_type == 6 &&
-            soff > 0 && sbc >= 0x68 && static_cast<uint64_t>(soff) + sbc <= file_size) {
-            uint8_t thdr[0x68] = {};
+            soff > 0 && sbc >= 32u && static_cast<uint64_t>(soff) + sbc <= file_size) {
+            uint8_t thdr[32] = {};
             if (!r.read(soff, thdr, sizeof(thdr))) {
                 err = "Failed reading ARW6 strip header";
                 return false;
             }
             uint64_t tile_cnt = static_cast<uint64_t>(rd_le32(thdr)) |
                                 (static_cast<uint64_t>(rd_le32(thdr + 4)) << 32);
-            if (tile_cnt != 1 && tile_cnt != 4) {
+            if (tile_cnt < 1u || tile_cnt > kArw6MaxTiles) {
                 err = "Unsupported ARW6 tile count (" + std::to_string(tile_cnt) + ")";
                 return false;
             }
+            const uint64_t min_rel = 8ULL + tile_cnt * 24ULL;
             uint64_t rel0 = static_cast<uint64_t>(rd_le32(thdr + 8)) |
                             (static_cast<uint64_t>(rd_le32(thdr + 12)) << 32);
-            if (rel0 < 8 + tile_cnt * 24 || rel0 + 16 > sbc) {
+            if (min_rel > sbc || rel0 < min_rel || rel0 > sbc - 16u) {
                 err = "Invalid ARW6 tile offset table";
                 return false;
             }
             uint8_t sig[4] = {};
             if (!r.read(static_cast<uint64_t>(soff) + rel0, sig, 4) ||
-                std::memcmp(sig, "A000", 4) != 0) {
-                err = "ARW SubIFD (Compression=32766) is missing A000 wavelet codestream";
+                !is_arw6_codestream_magic(sig)) {
+                err = "ARW SubIFD (Compression=32766) is missing ARW6 wavelet codestream signature";
                 return false;
             }
 
@@ -244,7 +246,13 @@ bool parse_sony_arw_tiff_reader(
             raw_sz = sbc;
             meta.width = w;
             meta.height = h;
-            if (bps > 0) meta.bit_depth = static_cast<uint16_t>(bps);
+            // ARW6 LLVC3 NLT output is always 14-bit linear ADU (BlackLevel=512, WhiteLevel=16383)
+            // even when camera Compressed mode tags TIFF BitsPerSample=12 (e.g. ILCE-7RM6).
+            if (bps == 12u || bps == 0u) {
+                meta.bit_depth = 14u;
+            } else {
+                meta.bit_depth = static_cast<uint16_t>(bps);
+            }
             if (has_cfa) std::memcpy(meta.cfa_pattern, cfa, 4);
             meta.sony_raw_file_type = raw_type;
             if (white > 0) meta.white_level = white;

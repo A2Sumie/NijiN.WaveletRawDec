@@ -286,7 +286,7 @@ bool probe_codestream_dims(
         }
         return true;
     }
-    if (len >= 16 && std::memcmp(data, "A000", 4) == 0) {
+    if (len >= 16 && detail::is_arw6_codestream_magic(data)) {
         Arw6Info arw;
         if (!probe_arw6_codestream(data, len, arw, err)) {
             return false;
@@ -300,7 +300,7 @@ bool probe_codestream_dims(
         is_single_a000_tile = true;
         return true;
     }
-    if (len >= 0x68) {
+    if (len >= 32u) {
         Arw6Info arw;
         if (!probe_arw6_strip(data, len, arw, err)) {
             return false;

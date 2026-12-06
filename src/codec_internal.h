@@ -15,6 +15,21 @@ namespace detail {
 struct TicoArena;
 struct Arw6Arena;
 
+// Sony CXD90201 LLVC3 hardware header tag (LLVC reg 0x128):
+// e.g. "A000" on ILCE-7M5, "0000" on ILCE-7RM6; future bodies may use [0-9A-Z]"000".
+inline constexpr uint32_t kArw6MaxTiles = 16u;
+
+inline bool is_arw6_codestream_magic(const uint8_t* p) noexcept {
+    if (!p) {
+        return false;
+    }
+    if (p[1] != '0' || p[2] != '0' || p[3] != '0') {
+        return false;
+    }
+    const uint8_t c0 = p[0];
+    return (c0 >= '0' && c0 <= '9') || (c0 >= 'A' && c0 <= 'Z');
+}
+
 struct CropRect {
     bool enabled = false;
     uint32_t x = 0;

@@ -339,12 +339,17 @@ void print_info_human(
     }
 }
 
-void print_info_arw6_human(const nijinwvdc::NevClipInfo& clip, const nijinwvdc::NevFrameMeta& m0, const nijinwvdc::Arw6Info& arw6) {
+void print_info_arw6_human(
+    const nijinwvdc::NevClipInfo& clip,
+    const nijinwvdc::NevFrameMeta& m0,
+    const nijinwvdc::Arw6Info& arw6,
+    const char* sig4) {
     print_info_common_header(clip, m0);
     std::printf("Image Track:   Sony ARW6 (Compressed HQ / Compressed, TIFF Compression=32766, SonyRawFileType=%u), sensor=%ux%u\n",
                 m0.sony_raw_file_type, arw6.width, arw6.height);
     print_info_common_tail(m0);
-    std::printf("ARW6 Codec:    A000 %ux%u, strip=%u B, tiles=%zu, decomp=%u, sub_mask=0x%04x, nlt=%u->15->%u-bit\n",
+    std::printf("ARW6 Codec:    %s %ux%u, strip=%u B, tiles=%zu, decomp=%u, sub_mask=0x%04x, nlt=%u->15->%u-bit\n",
+                (sig4 && sig4[0]) ? sig4 : "ARW6",
                 arw6.width, arw6.height, arw6.codestream_size, arw6.tiles.size(),
                 arw6.decomp_levels, arw6.subsampling_mask, arw6.internal_depth, arw6.bit_depth);
     if (clip.ncvw_size > 0 || clip.ncth_size > 0) {
@@ -707,17 +712,26 @@ int main(int argc, char** argv) {
         }
         if (clip.codec_family == nijinwvdc::CodecFamily::Arw6) {
             nijinwvdc::Arw6Info arw6;
-            const bool ok = (cs0.size() >= 16 && std::memcmp(cs0.data(), "A000", 4) == 0)
+            const bool is_bare = (cs0.size() >= 16 &&
+                                  cs0[1] == '0' && cs0[2] == '0' && cs0[3] == '0' &&
+                                  ((cs0[0] >= '0' && cs0[0] <= '9') || (cs0[0] >= 'A' && cs0[0] <= 'Z')));
+            const bool ok = is_bare
                                 ? nijinwvdc::probe_arw6_codestream(cs0.data(), cs0.size(), arw6, err)
                                 : nijinwvdc::probe_arw6_strip(cs0.data(), cs0.size(), arw6, err);
             if (!ok) {
                 std::fprintf(stderr, "Error: %s\n", err.c_str());
                 return 1;
             }
+            char sig4[5] = {'A', 'R', 'W', '6', '\0'};
+            if (is_bare) {
+                std::memcpy(sig4, cs0.data(), 4);
+            } else if (!arw6.tiles.empty() && arw6.tiles[0].rel_offset + 4u <= cs0.size()) {
+                std::memcpy(sig4, cs0.data() + arw6.tiles[0].rel_offset, 4);
+            }
             if (json_mode) {
                 print_info_arw6_json(clip, m0, t0, arw6, quant_mode ? &q_info.quant_profile : nullptr);
             } else {
-                print_info_arw6_human(clip, m0, arw6);
+                print_info_arw6_human(clip, m0, arw6, sig4);
                 if (quant_mode) {
                     print_quant_human_line(q_info.quant_profile);
                 }

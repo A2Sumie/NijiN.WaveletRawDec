@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "../include/nijinWVDC.h"
+#include "codec_internal.h"
 #include "focus_meta_internal.h"
 #include "tiff_internal.h"
 
@@ -988,7 +989,7 @@ bool parse_nev_clip_reader(
             }
         }
         if (clip.file_size >= 16 && clip.file_size <= 0xFFFFFFFFULL &&
-            std::memcmp(magic4, "A000", 4) == 0) {
+            is_arw6_codestream_magic(magic4)) {
             const size_t probe_len = static_cast<size_t>(std::min<uint64_t>(clip.file_size, 256ULL));
             std::vector<uint8_t> hdr(probe_len);
             Arw6Info arw6;
@@ -997,7 +998,7 @@ bool parse_nev_clip_reader(
                 probe_arw6_codestream(hdr.data(), hdr.size(), arw6, probe_err)) {
                 clip.container_format = ContainerFormat::RawCodestream;
                 clip.codec_family = CodecFamily::Arw6;
-                clip.major_brand = "A000";
+                clip.major_brand.assign(reinterpret_cast<const char*>(magic4), 4);
                 const uint32_t sz32 = static_cast<uint32_t>(clip.file_size);
                 clip.video_samples.push_back({0, sz32});
                 clip.video_track_index = 0;

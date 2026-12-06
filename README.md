@@ -10,7 +10,7 @@
 `NijiN.WaveletRawDec` (libraries `nijinWVDC::static` / `nijinWVDC::shared` · CMake / pkg-config `nijinWVDC` · CLI `nijinWVDC`) is purpose-built for the **two modern 2D-wavelet camera RAW codec families** whose open-source ecosystem support has historically been absent or incomplete:
 
 1. **TicoRAW R0 (`5H+1V` LeGall 5/3 lifting + Star-Tetrix RCT + Fliproot NLT)** — Nikon N-RAW video (`.NEV`), Nikon High Efficiency stills (`.NEF` `HE` / `HE*`), and bare `.jxs` codestreams.
-2. **Sony ARW 6.0 `"A000"` (`3`-level 5/3 lifting + Quincunx diamond green synthesis + 12-to-15-bit NLT)** — Sony `Compressed (HQ)` and `Compressed` stills (`.ARW`, `Compression=32766`, `SonyRawFileType=6`).
+2. **Sony ARW 6.0 LLVC3 (`"A000"` / `"0000"`, `3`-level 5/3 lifting + Quincunx diamond green synthesis + 12-to-15-bit NLT)** — Sony `Compressed (HQ)` and `Compressed` stills (`.ARW`, `Compression=32766`, `SonyRawFileType=6`, incl. `ILCE-7M5` and `ILCE-7RM6`).
 
 Conventional uncompressed, packed-linear, and lossless-JPEG RAW modes (such as legacy Nikon `.NEF` variants, or Sony `Compression=1`, `7`, and `32767`) are maturely handled by standard open-source decoders and intentionally return explicit format-classification errors here so downstream pipelines can route them cleanly. For both wavelet-compressed families, `NijiN.WaveletRawDec` outputs **physical 14-bit linear RGGB Bayer buffers (`.raw`)** and **calibrated uncompressed CFA DNG 1.4 negatives (`.dng`)**.
 
@@ -28,8 +28,8 @@ Conventional uncompressed, packed-linear, and lossless-JPEG RAW modes (such as l
 - **Nikon High Efficiency RAW (`.NEF` HE / HE\*)**:
   - Endian-aware TIFF `IFD0`, `SubIFDs` (`Compression=34713`, `PhotometricInterpretation=32803` with `0xFF10` TicoRAW `SOC`), Exif IFD, and `"Nikon\0"` embedded MakerNote parser (White Balance `0x000c`, Black Level `0x003d`, Active Crop `0x0045`, Color Temperature `0x004f`, Picture Control `0x0023`).
 - **Sony ARW6 — `Compressed (HQ)` & `Compressed` (`.ARW`)**:
-  - Endian-aware TIFF `IFD0`, `IFD1`, and `SubIFDs` parser targeting `Compression=32766` (`PhotometricInterpretation=32803`, `SonyRawFileType (0x7000) = 6`), covering both **Compressed (HQ)** and standard **Compressed** wavelet modes across Full-Frame (`7040x4688`) and APS-C (`4640x3088`) geometries, extracting `0x7310` / `50714` `BlackLevel`, `0x7313` WB RGGB levels, `50717` `WhiteLevel`, `50719/50720` & `0x74c7/0x74c8` Active Crop, `ExifIFD` metadata, and embedded JPEG preview / thumbnail streams.
-  - Supports `0x68`-byte `1`-tile and `4`-tile strip directories with chunk-parallel `"A000"` wavelet entropy decoding and multi-tile Bayer stitching.
+  - Endian-aware TIFF `IFD0`, `IFD1`, and `SubIFDs` parser targeting `Compression=32766` (`PhotometricInterpretation=32803`, `SonyRawFileType (0x7000) = 6`), covering both **Compressed (HQ)** and standard **Compressed** wavelet modes across Full-Frame (`10016x6672`, `7040x4688`) and APS-C (`6592x4372`, `4640x3088`) geometries (including `BitsPerSample=12` ADRC normalization to 14-bit linear output), extracting `0x7310` / `50714` `BlackLevel`, `0x7313` WB RGGB levels, `50717` `WhiteLevel`, `50719/50720` & `0x74c7/0x74c8` Active Crop, `ExifIFD` metadata, and embedded JPEG preview / thumbnail streams.
+  - Supports `1..16`-tile strip directories (including asymmetric ADRC tile widths and non-16-aligned tile heights) with chunk-parallel `"A000"` / `"0000"` LLVC3 wavelet entropy decoding and multi-tile Bayer stitching.
 - **Standalone TicoRAW R0 Codestreams (`.jxs`)**:
   - Header probing and multi-threaded direct decoding for bare ISO/IEC 21122 Bayer-extension codestreams.
 
@@ -69,7 +69,8 @@ Designed with clean separation between container demuxing, parallel entropy/wave
 | Nikon N-RAW `.NEV` clip (first / mid / last frames) | `45.6 MP` (`1.50 bpp` N-RAW, `1 / 8` threads) | **`0`** | **`0`** | **`0`** |
 | Nikon Z 8 `.NEF` burst corpus (`132` frames) | `8280 x 5520` (`5.00 bpp` `HE*`, all `132` frames) | **`0`** | **`0`** | **`0`** |
 | Nikon `Z 8` / `Z 9` / `Z6 III` / `Z5 II` / `Z50 II` multi-mode suite (`26` `.NEF` files) | `FX` / `DX` / `16:9` / `1:1` crops, `HE` (`~3 bpp`) & `HE*` (`~5 bpp`) | **`0`** | **`0`** | **`0`** |
-| Sony `ILCE-7M5` `.ARW` suite (`6` camera files) | `ARW6` `Compressed (HQ)` & `Compressed`, `7040 x 4688` FF & `4640 x 3088` APS-C | **`0`** | **`0`** | **`0`** |
+| Sony `ILCE-7M5` `.ARW` suite (`6` camera files) | `ARW6` `Compressed (HQ)` & `Compressed`, `7040 x 4688` FF & `4640 x 3088` APS-C (`"A000"`) | **`0`** | **`0`** | **`0`** |
+| Sony `ILCE-7RM6` `.ARW` suite (`4` camera files) | `ARW6` `Compressed (HQ)` `14b` & `Compressed` `12b`, `10016 x 6672` FF (`5008+5008` / `5024+4992` × `3336`) & `6592 x 4372` APS-C (`"0000"`) | **`0`** | **`0`** | **`0`** |
 | Sony `.ARW` 4-tile quadrant stitch (`2` geometries) | `14080 x 9376` (`132.0 MP`) & `9280 x 6176` (`57.3 MP`), `8` threads | **`0`** | **`0`** | **`0`** |
 | Trailing-tile edge case (`H % 64 == 0`) | `512 x 512` synthetic stream | **`0`** | **`0`** | **`0`** |
 | Trailing-tile edge case (`H % 64 == 4`) | `512 x 516` synthetic stream | **`0`** | **`0`** | **`0`** |

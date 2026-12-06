@@ -177,11 +177,26 @@ void test_negative_containers_and_codestreams() {
     CHECK(!nijinwvdc::probe_arw6_codestream(bad_a000, sizeof(bad_a000), ainfo, err));
     CHECK(!nijinwvdc::decode_arw6_tile(bad_a000, sizeof(bad_a000), 1, 0, 0, 16, 16, aout, ainfo, err));
 
-    for (uint32_t bad_tc : {0u, 2u, 5u}) {
+    for (uint32_t bad_tc : {0u, 2u, 5u, 17u}) {
         std::vector<uint8_t> bad_strip(0x80, 0);
         put_le32(bad_strip, 0, bad_tc);
         CHECK(!nijinwvdc::probe_arw6_strip(bad_strip.data(), bad_strip.size(), ainfo, err));
         CHECK(!nijinwvdc::decode_arw6_bayer(bad_strip.data(), bad_strip.size(), 1, aout, ainfo, err));
+    }
+
+    // Crafted tiny heights (half_h < 8 -> height < 16) have empty 3-level LL0 planes and must be rejected
+    for (uint16_t tiny_hh = 1u; tiny_hh < 8u; ++tiny_hh) {
+        uint8_t tiny_hdr[16] = {};
+        std::memcpy(tiny_hdr, (tiny_hh & 1u) ? "0000" : "A000", 4);
+        tiny_hdr[8] = 0; tiny_hdr[9] = 16;
+        tiny_hdr[10] = static_cast<uint8_t>(tiny_hh >> 8);
+        tiny_hdr[11] = static_cast<uint8_t>(tiny_hh & 0xFFu);
+        tiny_hdr[12] = static_cast<uint8_t>((14u << 4) >> 8);
+        tiny_hdr[13] = static_cast<uint8_t>((14u << 4) & 0xFFu);
+        tiny_hdr[14] = (3u << 5) | (3u << 2) | 0x02u;
+        tiny_hdr[15] = 0x00u;
+        CHECK(!nijinwvdc::probe_arw6_codestream(tiny_hdr, sizeof(tiny_hdr), ainfo, err));
+        CHECK(!nijinwvdc::decode_arw6_tile(tiny_hdr, sizeof(tiny_hdr), 1, 0, 0, 16, static_cast<uint32_t>(tiny_hh) * 2u, aout, ainfo, err));
     }
 }
 
@@ -234,7 +249,7 @@ void test_cfa_crop_and_colormatrix() {
     CHECK(cm[0] > 1.0 && cm[4] > 1.0);
 
     const char* sony_models[] = {
-        "ILCE-7M5", "ILCE-7RM5", "ILCE-7M4", "ILCE-7CR", "ILCE-1M2", "ILCE-9M3", "ILME-FX3"
+        "ILCE-7M5", "ILCE-7RM6", "ILCE-7RM5", "ILCE-7M4", "ILCE-7CR", "ILCE-1M2", "ILCE-9M3", "ILME-FX3"
     };
     for (const char* m : sony_models) {
         CHECK(nijinwvdc::lookup_camera_d65_colormatrix("SONY", m, cm));
@@ -286,7 +301,7 @@ std::vector<uint8_t> build_synth_arw6_res_stream(
     std::vector<std::vector<uint8_t>> chunks(static_cast<size_t>(chunk_count));
     std::vector<uint8_t> payload;
     for (int ci = 0; ci < chunk_count; ++ci) {
-        if (ci == 0 && dc_val != 0) {
+        if (dc_val != 0) {
             BitWriter bw;
             bw.push_bits(2u, 2); // '10' -> increment k by unary_zeros + 1
             for (int z = 0; z < 11; ++z) bw.push_bit(0);
@@ -341,8 +356,10 @@ std::vector<uint8_t> build_synth_arw6_res_stream(
     return stream;
 }
 
-std::vector<uint8_t> build_synth_arw6_wx16(
+std::vector<uint8_t> build_synth_arw6_wxh_magic(
+    const char magic4[4],
     uint16_t width_px,
+    uint16_t height_px,
     int32_t gl_dc,
     int32_t r_dc,
     int32_t b_dc,
@@ -350,20 +367,22 @@ std::vector<uint8_t> build_synth_arw6_wx16(
     std::vector<uint8_t> streams[5][3];
     const int32_t dcs[3] = {gl_dc, r_dc, b_dc};
     uint32_t grp_bytes[4] = {0, 0, 0, 0};
+    const int nchunks_r0 = static_cast<int>((height_px + 15u) / 16u);
+    const int nchunks_hi = nchunks_r0 + 1;
 
     for (int r = 0; r < 4; ++r) {
         int nb = (r == 0) ? 1 : 3;
-        int nchunks = (r == 0) ? 1 : 2;
+        int nchunks = (r == 0) ? nchunks_r0 : nchunks_hi;
         for (int c = 0; c < 3; ++c) {
             streams[r][c] = build_synth_arw6_res_stream(
                 nb, nchunks, (r == 0) ? dcs[c] : 0, zero_chunk_bytes);
             grp_bytes[r] += static_cast<uint32_t>(streams[r][c].size());
         }
     }
-    streams[4][0] = build_synth_arw6_res_stream(1, 2, 0, zero_chunk_bytes);
+    streams[4][0] = build_synth_arw6_res_stream(1, nchunks_hi, 0, zero_chunk_bytes);
 
     std::vector<uint8_t> cs(128, 0);
-    std::memcpy(cs.data(), "A000", 4);
+    std::memcpy(cs.data(), magic4, 4);
     auto put_be16 = [&](size_t off, uint16_t v) {
         cs[off + 0] = static_cast<uint8_t>((v >> 8) & 0xFFu);
         cs[off + 1] = static_cast<uint8_t>(v & 0xFFu);
@@ -374,8 +393,8 @@ std::vector<uint8_t> build_synth_arw6_wx16(
         cs[off + 2] = static_cast<uint8_t>(v & 0xFFu);
     };
 
-    put_be16(8, width_px); // w
-    put_be16(10, 8);       // h / 2
+    put_be16(8, width_px);                               // w
+    put_be16(10, static_cast<uint16_t>(height_px / 2u)); // h / 2
     put_be16(12, 14 << 4);
     cs[14] = (3u << 5) | (3u << 2) | 0x02u;
     cs[15] = 0x00u;
@@ -400,6 +419,15 @@ std::vector<uint8_t> build_synth_arw6_wx16(
     }
     cs.insert(cs.end(), streams[4][0].begin(), streams[4][0].end());
     return cs;
+}
+
+std::vector<uint8_t> build_synth_arw6_wx16(
+    uint16_t width_px,
+    int32_t gl_dc,
+    int32_t r_dc,
+    int32_t b_dc,
+    size_t zero_chunk_bytes = 8) {
+    return build_synth_arw6_wxh_magic("A000", width_px, 16, gl_dc, r_dc, b_dc, zero_chunk_bytes);
 }
 
 std::vector<uint8_t> build_synth_arw6_16x16(int32_t gl_dc, int32_t r_dc, int32_t b_dc) {
@@ -1658,12 +1686,182 @@ void test_focus_meta_parsing_and_dng_tags() {
     }
 }
 
+void test_arw6_a7rvi_0000_bps12_asymmetric_and_multitile() {
+    std::string err;
+
+    // 1) Bare "0000" codestream (ILCE-7RM6 hardware reg 0x128) with non-16-aligned height (20 px, %16 == 4)
+    auto cs_0000_apsc = build_synth_arw6_wxh_magic("0000", 16, 20, -700, 20, -20, 8);
+    {
+        nijinwvdc::Arw6Info info;
+        CHECK(nijinwvdc::probe_arw6_codestream(cs_0000_apsc.data(), cs_0000_apsc.size(), info, err));
+        CHECK(info.width == 16 && info.height == 20 && info.bit_depth == 14);
+
+        nijinwvdc::MediaReader mr;
+        CHECK(mr.open_memory(cs_0000_apsc.data(), cs_0000_apsc.size(), err));
+        CHECK(mr.codec_family() == nijinwvdc::CodecFamily::Arw6);
+        CHECK(mr.clip_info().major_brand == "0000");
+
+        nijinwvdc::DecoderSession sess(4);
+        nijinwvdc::DecodeOptions opts;
+        opts.num_threads = 1;
+        std::vector<uint16_t> b1, b4;
+        nijinwvdc::DecodedFrameInfo di1, di4;
+        CHECK(sess.decode_frame(mr, 0, opts, b1, di1, err));
+        opts.num_threads = 4;
+        opts.want_quant_profile = true;
+        CHECK(sess.decode_frame(mr, 0, opts, b4, di4, err));
+        CHECK(di1.output_width == 16 && di1.output_height == 20 && di1.bit_depth == 14);
+        CHECK(b1 == b4);
+        CHECK(di4.quant_profile.available && di4.quant_profile.codec == nijinwvdc::CodecFamily::Arw6);
+        for (uint32_t y = 0; y < 20u; y += 2u) {
+            for (uint32_t x = 0; x < 16u; x += 2u) {
+                CHECK(b4[y * 16u + x] == 694u);
+                CHECK(b4[y * 16u + x + 1u] == 674u);
+                CHECK(b4[(y + 1u) * 16u + x] == 674u);
+                CHECK(b4[(y + 1u) * 16u + x + 1u] == 654u);
+            }
+        }
+    }
+
+    // 2) ILCE-7RM6 TIFF ARW6 with BitsPerSample=12, "0000" magic, asymmetric ADRC tile split (32+16 x 24, %16 == 8)
+    {
+        auto t_left = build_synth_arw6_wxh_magic("0000", 32, 24, -700, 20, -20, 16);
+        auto t_right = build_synth_arw6_wxh_magic("0000", 16, 24, -620, 10, -10, 8);
+
+        std::vector<uint8_t> strip2(8u + 2u * 24u, 0);
+        put_le32(strip2, 0, 2u);
+        const uint32_t off0 = static_cast<uint32_t>(strip2.size());
+        const uint32_t off1 = off0 + static_cast<uint32_t>(t_left.size());
+        put_le32(strip2, 8u + 0u, off0);
+        put_le32(strip2, 8u + 8u, 0u);  put_le32(strip2, 8u + 12u, 0u);
+        put_le32(strip2, 8u + 16u, 32u); put_le32(strip2, 8u + 20u, 24u);
+        put_le32(strip2, 8u + 24u, off1);
+        put_le32(strip2, 8u + 32u, 32u); put_le32(strip2, 8u + 36u, 0u);
+        put_le32(strip2, 8u + 40u, 16u); put_le32(strip2, 8u + 44u, 24u);
+        strip2.insert(strip2.end(), t_left.begin(), t_left.end());
+        strip2.insert(strip2.end(), t_right.begin(), t_right.end());
+
+        const char make_str[] = "SONY";
+        const char model_str[] = "ILCE-7RM6";
+        std::vector<uint8_t> arw(512 + strip2.size(), 0);
+        arw[0] = 'I'; arw[1] = 'I'; put_le16(arw, 2, 42); put_le32(arw, 4, 8);
+        put_le16(arw, 8, 3);
+        auto put_ifd0 = [&](size_t idx, uint16_t tag, uint16_t dt, uint32_t cnt, uint32_t val) {
+            size_t o = 10 + idx * 12;
+            put_le16(arw, o + 0, tag); put_le16(arw, o + 2, dt);
+            put_le32(arw, o + 4, cnt); put_le32(arw, o + 8, val);
+        };
+        put_ifd0(0, 271, 2, 5, 48);
+        put_ifd0(1, 272, 2, 10, 54);
+        put_ifd0(2, 330, 4, 1, 72);
+        std::memcpy(&arw[48], make_str, 5);
+        std::memcpy(&arw[54], model_str, 10);
+
+        const size_t strip_off = 512;
+        const size_t data_pool = 256;
+        put_le16(arw, 72, 11);
+        auto put_sub = [&](size_t idx, uint16_t tag, uint16_t dt, uint32_t cnt, uint32_t val) {
+            size_t o = 74 + idx * 12;
+            put_le16(arw, o + 0, tag); put_le16(arw, o + 2, dt);
+            put_le32(arw, o + 4, cnt); put_le32(arw, o + 8, val);
+        };
+        put_sub(0, 256, 4, 1, 48);
+        put_sub(1, 257, 4, 1, 24);
+        put_sub(2, 258, 3, 1, 12); // BitsPerSample=12 -> normalized to 14-bit linear ARW6 output
+        put_sub(3, 259, 3, 1, 32766);
+        put_sub(4, 262, 3, 1, 32803);
+        put_sub(5, 273, 4, 1, static_cast<uint32_t>(strip_off));
+        put_sub(6, 279, 4, 1, static_cast<uint32_t>(strip2.size()));
+        put_sub(7, 33422, 1, 4, 0x02010100u);
+        put_sub(8, 0x7000, 3, 1, 6);
+        put_sub(9, 0x7310, 3, 4, static_cast<uint32_t>(data_pool));
+        put_sub(10, 50717, 3, 1, 16383);
+        for (size_t i = 0; i < 4; ++i) put_le16(arw, data_pool + i * 2, 512);
+        std::memcpy(&arw[strip_off], strip2.data(), strip2.size());
+
+        nijinwvdc::MediaReader mr;
+        CHECK(mr.open_memory(arw.data(), arw.size(), err));
+        CHECK(mr.clip_info().model == "ILCE-7RM6");
+        CHECK(mr.clip_info().single_frame_meta.bit_depth == 14u);
+
+        nijinwvdc::DecoderSession sess(4);
+        nijinwvdc::DecodeOptions opts;
+        opts.num_threads = 4;
+        opts.want_quant_profile = true;
+        std::vector<uint16_t> full;
+        nijinwvdc::DecodedFrameInfo dinfo;
+        CHECK(sess.decode_frame(mr, 0, opts, full, dinfo, err));
+        CHECK(dinfo.coded_width == 48u && dinfo.coded_height == 24u);
+        CHECK(dinfo.bit_depth == 14u && dinfo.meta.bit_depth == 14u);
+        CHECK(dinfo.linear_white_level == 16383u);
+        CHECK(full[0 * 48u + 1u] == 674u);   // left 32x24 tile
+        CHECK(full[0 * 48u + 33u] == 714u);  // right 16x24 tile
+        CHECK(full[23 * 48u + 33u] == 704u); // bottom row of right tile (B = 714 - 10)
+
+        // Odd ROI crossing asymmetric tile boundary (x=29..42 crosses x=32)
+        nijinwvdc::DecodeOptions ropts;
+        ropts.num_threads = 4;
+        ropts.has_roi = true;
+        ropts.roi[0] = 29; ropts.roi[1] = 9; ropts.roi[2] = 13; ropts.roi[3] = 11;
+        std::vector<uint16_t> roi_out;
+        nijinwvdc::DecodedFrameInfo rinfo;
+        CHECK(sess.decode_frame(mr, 0, ropts, roi_out, rinfo, err));
+        CHECK(rinfo.output_width == 13u && rinfo.output_height == 11u);
+        for (uint32_t y = 0; y < 11u; ++y) {
+            for (uint32_t x = 0; x < 13u; ++x) {
+                CHECK(roi_out[y * 13u + x] == full[(9u + y) * 48u + (29u + x)]);
+            }
+        }
+
+        nijinwvdc::Arw6Info a6;
+        CHECK(nijinwvdc::probe_arw6_strip(strip2.data(), strip2.size(), a6, err));
+        nijinwvdc::DngWriteOptions dopts;
+        nijinwvdc::build_dng_options_from_clip_and_frame(mr.clip_info(), dinfo.meta, a6, false, 1, dopts);
+        CHECK(dopts.bit_depth == 14u && dopts.white == 16383u);
+    }
+
+    // 3) CXD90201 hardware limit: 16-tile (4x4 grid of 16x16 "0000" tiles -> 64x64) succeeds; 17-tile rejects
+    {
+        auto tile16 = build_synth_arw6_wxh_magic("0000", 16, 16, -700, 20, -20, 8);
+        const uint32_t kTiles = 16u;
+        std::vector<uint8_t> strip16(8u + kTiles * 24u, 0);
+        put_le32(strip16, 0, kTiles);
+        uint32_t cur_off = static_cast<uint32_t>(strip16.size());
+        for (uint32_t i = 0; i < kTiles; ++i) {
+            const uint32_t tx = (i % 4u) * 16u;
+            const uint32_t ty = (i / 4u) * 16u;
+            const size_t d = 8u + static_cast<size_t>(i) * 24u;
+            put_le32(strip16, d + 0u, cur_off);
+            put_le32(strip16, d + 8u, tx);
+            put_le32(strip16, d + 12u, ty);
+            put_le32(strip16, d + 16u, 16u);
+            put_le32(strip16, d + 20u, 16u);
+            cur_off += static_cast<uint32_t>(tile16.size());
+        }
+        for (uint32_t i = 0; i < kTiles; ++i) {
+            strip16.insert(strip16.end(), tile16.begin(), tile16.end());
+        }
+        std::vector<uint16_t> b1, b4;
+        nijinwvdc::Arw6Info info1, info4;
+        CHECK(nijinwvdc::decode_arw6_bayer(strip16.data(), strip16.size(), 1, b1, info1, err));
+        CHECK(nijinwvdc::decode_arw6_bayer(strip16.data(), strip16.size(), 4, b4, info4, err));
+        CHECK(info4.tiles.size() == 16u && info4.width == 64u && info4.height == 64u);
+        CHECK(b1 == b4);
+        CHECK(b4[0 * 64u + 1u] == 674u && b4[63 * 64u + 63u] == 654u);
+
+        std::vector<uint8_t> strip17(8u + 17u * 24u + tile16.size(), 0);
+        put_le32(strip17, 0, 17u);
+        CHECK(!nijinwvdc::probe_arw6_strip(strip17.data(), strip17.size(), info1, err));
+    }
+}
+
 } // namespace
 
 int main() {
     test_negative_containers_and_codestreams();
     test_cfa_crop_and_colormatrix();
     test_arw6_synthetic_1tile_and_4tile();
+    test_arw6_a7rvi_0000_bps12_asymmetric_and_multitile();
     test_dng_roundtrip_synthetic();
     test_session_reader_postproc_and_threading();
     test_optional_real_corpus();
