@@ -1852,6 +1852,44 @@ void test_arw6_a7rvi_0000_bps12_asymmetric_and_multitile() {
         std::vector<uint8_t> strip17(8u + 17u * 24u + tile16.size(), 0);
         put_le32(strip17, 0, 17u);
         CHECK(!nijinwvdc::probe_arw6_strip(strip17.data(), strip17.size(), info1, err));
+
+        // 4) Bit-flipped/disjoint/overlapping tile origins must fail cleanly without huge OOM allocation
+        {
+            std::vector<uint8_t> bad_x = strip16;
+            put_le32(bad_x, 8u + 8u, 0x40000000u); // bit-30 flip on tile[0].x
+            CHECK(!nijinwvdc::probe_arw6_strip(bad_x.data(), bad_x.size(), info1, err));
+            nijinwvdc::DecoderSession ds(2);
+            nijinwvdc::DecodeOptions dopts;
+            std::vector<uint16_t> out_px;
+            nijinwvdc::DecodedFrameInfo dinfo;
+            CHECK(!ds.decode_codestream(bad_x.data(), bad_x.size(), dopts, out_px, dinfo, err));
+            CHECK(out_px.empty());
+
+            // Single tile with non-zero origin (gapped [0, x)) must also fail
+            std::vector<uint8_t> bad_1t(0x68u, 0);
+            put_le32(bad_1t, 0, 1u);
+            put_le32(bad_1t, 8u, 0x68u);
+            put_le32(bad_1t, 16u, 0x40000000u);
+            put_le32(bad_1t, 20u, 0u);
+            put_le32(bad_1t, 24u, 16u);
+            put_le32(bad_1t, 28u, 16u);
+            bad_1t.insert(bad_1t.end(), tile16.begin(), tile16.end());
+            CHECK(!nijinwvdc::probe_arw6_strip(bad_1t.data(), bad_1t.size(), info1, err));
+            CHECK(!ds.decode_codestream(bad_1t.data(), bad_1t.size(), dopts, out_px, dinfo, err));
+
+            // Overlapping 2 tiles covering the same rect must fail
+            std::vector<uint8_t> bad_ov(8u + 2u * 24u, 0);
+            put_le32(bad_ov, 0, 2u);
+            const uint32_t o0 = static_cast<uint32_t>(bad_ov.size());
+            const uint32_t o1 = o0 + static_cast<uint32_t>(tile16.size());
+            put_le32(bad_ov, 8u + 0u, o0); put_le32(bad_ov, 8u + 8u, 0u); put_le32(bad_ov, 8u + 12u, 0u);
+            put_le32(bad_ov, 8u + 16u, 16u); put_le32(bad_ov, 8u + 20u, 16u);
+            put_le32(bad_ov, 8u + 24u, o1); put_le32(bad_ov, 8u + 32u, 0u); put_le32(bad_ov, 8u + 36u, 0u);
+            put_le32(bad_ov, 8u + 40u, 16u); put_le32(bad_ov, 8u + 44u, 16u);
+            bad_ov.insert(bad_ov.end(), tile16.begin(), tile16.end());
+            bad_ov.insert(bad_ov.end(), tile16.begin(), tile16.end());
+            CHECK(!nijinwvdc::probe_arw6_strip(bad_ov.data(), bad_ov.size(), info1, err));
+        }
     }
 }
 

@@ -2638,6 +2638,9 @@ bool probe_arw6_strip(
 
     uint32_t full_w = 0;
     uint32_t full_h = 0;
+    uint64_t sum_w = 0;
+    uint64_t sum_h = 0;
+    uint64_t sum_area = 0;
     for (uint64_t i = 0; i < tile_cnt; ++i) {
         const uint8_t* td = strip_data + 8 + i * 24;
         Arw6TileInfo& ti = tiles[i];
@@ -2659,9 +2662,36 @@ bool probe_arw6_strip(
         sorted_offs[i] = ti.rel_offset;
         full_w = std::max(full_w, ti.x + ti.width);
         full_h = std::max(full_h, ti.y + ti.height);
+        sum_w += ti.width;
+        sum_h += ti.height;
+        sum_area += static_cast<uint64_t>(ti.width) * static_cast<uint64_t>(ti.height);
     }
 
+    constexpr uint32_t kArw6MaxDim = 65536u;
+    constexpr uint64_t kArw6MaxPixels = 256ULL * 1024ULL * 1024ULL;
+    const uint64_t full_area = static_cast<uint64_t>(full_w) * static_cast<uint64_t>(full_h);
+    if (full_w == 0u || full_h == 0u ||
+        full_w > sum_w || full_h > sum_h ||
+        full_w > kArw6MaxDim || full_h > kArw6MaxDim ||
+        full_area > kArw6MaxPixels || sum_area != full_area) [[unlikely]] {
+        err = "Invalid or disjoint ARW6 tile geometry";
+        return false;
+    }
     const size_t n_tiles = static_cast<size_t>(tile_cnt);
+    for (size_t i = 0; i < n_tiles; ++i) {
+        for (size_t j = i + 1u; j < n_tiles; ++j) {
+            const bool overlap_x =
+                (tiles[i].x < tiles[j].x + tiles[j].width) &&
+                (tiles[j].x < tiles[i].x + tiles[i].width);
+            const bool overlap_y =
+                (tiles[i].y < tiles[j].y + tiles[j].height) &&
+                (tiles[j].y < tiles[i].y + tiles[i].height);
+            if (overlap_x && overlap_y) [[unlikely]] {
+                err = "Overlapping ARW6 tile geometry";
+                return false;
+            }
+        }
+    }
     for (size_t i = 1; i < n_tiles; ++i) {
         const uint64_t v = sorted_offs[i];
         size_t j = i;
