@@ -3,7 +3,7 @@ cmake_minimum_required(VERSION 3.16)
 if(APPLE AND NOT CMAKE_OSX_DEPLOYMENT_TARGET)
     set(CMAKE_OSX_DEPLOYMENT_TARGET "14.0" CACHE STRING "Minimum macOS deployment version")
 endif()
-project(nijinWVDC VERSION 0.3.0 LANGUAGES C CXX)
+project(nijinWVDC VERSION 0.4.0 LANGUAGES C CXX)
 
 include(GNUInstallDirs)
 include(CMakePackageConfigHelpers)

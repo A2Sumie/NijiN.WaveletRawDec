@@ -17,7 +17,7 @@ nijinWVDC --bench <in.NEV | in.ARW | in.jxs> [--frames N] [--threads N]
 
 | Flag | Argument | Description |
 |---|---|---|
-| `-V`, `--version` | — | Prints library/CLI version string (`nijinWVDC 0.3.0`) and exits |
+| `-V`, `--version` | — | Prints library/CLI version string (`nijinWVDC 0.4.0`) and exits |
 | `-i`, `--input` | `<path>` | Input file (`.NEV`, `.NEF`, `.ARW`, or `.jxs`; also accepted positionally) |
 | `-o`, `--output` | `<path>` | Output file (`.dng`, `.raw`, `.jxs`, `.wav`, `.jpg`) or directory (creates directory and writes `frame_NNNN.<ext>`) |
 | `--frame` | `<N \| start-end \| all>` | Frame index, inclusive range (e.g., `0-29`), or `all` (default `0`; `.NEF` and `.ARW` accept `0`) |

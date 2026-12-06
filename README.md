@@ -46,7 +46,7 @@ Designed with clean separation between container demuxing, parallel entropy/wave
 - **Fused Wavelet Reconstruction & Trailing-Tile Architecture (`src/ticoraw_dec.cpp`)**:
   - Uses compile-time (`consteval`) segment/subband topology (`kTicoTopology`) and sign-expansion `.rodata` tables (`kSignExpandTable`), executing slice-parallel entropy decoding + 1D horizontal IDWT into 4 compact arena planes, followed by a fused Stage 1.5+2+3 L1/L2 strip loop (on-demand 4-row vertical LeGall 5/3 IDWT ring -> two-step Star-Tetrix inverse RCT -> baked Fliproot NLT LUT -> direct full-frame or ROI/cropped RGGB emission).
   - Eliminates trailing-tile edge artifacts on heights divisible by `64` (`H % 64 == 0`) or congruent to `4 mod 64` (`H % 64 == 4`) without cross-slice overlap re-decoding.
-  - Enforces bounded vertical-prediction GCLI unary upper limits (`u <= 2 * bw`), strict per-packet `(data_B, gcli_B, sign_B)` bit accounting, bounds-safe tail bit-window reads (`peek64z`), branchless `std::countl_one`/`std::popcount` bit unpacking, and C++20 arithmetic right shifts (`asr_s32`).
+  - Enforces bounded vertical-prediction GCLI unary upper limits (`u <= 2 * bw`), strict per-packet `(data_B, gcli_B, sign_B)` bit accounting, register-resident 64-bit MSB bit-reservoirs (`FastMsbReader`) with single-shot unary GCLI decoding, 8-group SIMD zero-skip (`ARM64 NEON` / `x86-64 SSE2`), `consteval` `n_bits ∈ {1, 2}` magnitude/sign LUTs (`kNib1Lut`, `kDeint2Lut`), ROI slice-window skipping (`has_crop`), and C++20 arithmetic right shifts (`asr_s32`).
 - **Sony ARW6 (`"A000"`) Wavelet & Quincunx Pipeline (`src/arw6_dec.cpp`)**:
   - Decodes `1`-tile and `4`-tile ARW6 strips using chunk-parallel predictive Golomb-Rice 4-coefficient quad entropy coding (`k=0` `std::bit_width`/`std::countl_zero` adaptive zero-run mode, `update_k` predictor tracking, branchless midpoint dequantization & `kSignExpandTable` sign expansion) and 15-bit signed modular `LL0` horizontal DPCM (`[-16384, +16383]`).
   - Reconstructs `(G_L, R, B)` across 3 decomposition levels via **vertical-first, horizontal-second** integer LeGall 5/3 lifting IDWT (`G_H` bypassed at resolution `0`), followed by two-pass Quincunx diamond green synthesis, `(R, B)` residual reconstruction, direct `CropRect` partial-tile ROI emission, and a `consteval` 4096-entry 12-to-15-bit inverse NLT LUT (`kArw6NltLut14`).
@@ -80,6 +80,8 @@ Single-threaded and multi-threaded runs (`1 / 4 / 8 / 16` threads) produce bit-i
 
 | Platform / Compiler / ISA | Format (`W x H`) | Threads | Decode Only (`ms/frame`) | Decode Throughput (`fps`) |
 |---|---|---:|---:|---:|
+| **Apple M1 Max** (`v0.4.0`, `AppleClang 21`, `NEON`, 20f avg) | Nikon `.jxs` (`8268 x 5512`) | `1` | **`149.72`** | **`6.68`** |
+| **Apple M1 Max** (`v0.4.0`, `AppleClang 21`, `NEON`, 20f avg) | Nikon `.jxs` (`8268 x 5512`) | `auto` | **`22.61`** | **`44.22`** |
 | **Apple M1 Max** (`v0.3.0`, `AppleClang 21`, `NEON`, 30f avg) | Sony ARW6 HQ (`7040 x 4688`) | `1` | `171.29` | `5.84` |
 | **Apple M1 Max** (`v0.3.0`, `AppleClang 21`, `NEON`, 30f avg) | Sony ARW6 HQ (`7040 x 4688`) | `auto` | **`24.73`** | **`40.44`** |
 | **Apple M1 Max** (`v0.3.0`, `AppleClang 21`, `NEON`, 30f avg) | Sony ARW6 Compressed (`7040 x 4688`) | `auto` | **`23.32`** | **`42.87`** |
@@ -102,15 +104,15 @@ Single-threaded and multi-threaded runs (`1 / 4 / 8 / 16` threads) produce bit-i
 
 ---
 
-## Prebuilt Releases (`v0.3.0`)
+## Prebuilt Releases (`v0.4.0`)
 
 Prebuilt SDK + CLI archives are published on [**GitHub Releases**](https://github.com/A2Sumie/NijiN.WaveletRawDec/releases). Every archive contains the `nijinWVDC` CLI, static + shared libraries, public C++20 & C99 headers, `pkg-config` (`.pc`), and CMake config packages (`nijinWVDC::static` / `nijinWVDC::shared`):
 
 | Platform Archive | Contents |
 |---|---|
-| `nijinWVDC-v0.3.0-macos-arm64.tar.gz` | Apple Silicon `arm64` static (`.a`), shared (`.dylib`), CLI, headers, CMake/pkg-config |
-| `nijinWVDC-v0.3.0-linux-x86_64.tar.gz` | Linux `x86_64` (GCC 15.2, glibc 2.25+, SSE2 + runtime AVX2 dispatch) `.a`, `.so`, CLI, headers, CMake/pkg-config |
-| `nijinWVDC-v0.3.0-windows-x86_64.zip` | Windows `x64` (MinGW-w64 GCC 16.2, `nijinWVDC.dll`, `.dll.a` / `.lib` import libs, `.a`), `nijinWVDC.exe`, headers, CMake/pkg-config |
+| `nijinWVDC-v0.4.0-macos-arm64.tar.gz` | Apple Silicon `arm64` static (`.a`), shared (`.dylib`), CLI, headers, CMake/pkg-config |
+| `nijinWVDC-v0.4.0-linux-x86_64.tar.gz` | Linux `x86_64` (GCC 15.2, glibc 2.25+, SSE2 + runtime AVX2 dispatch) `.a`, `.so`, CLI, headers, CMake/pkg-config |
+| `nijinWVDC-v0.4.0-windows-x86_64.zip` | Windows `x64` (MinGW-w64 GCC 16.2, `nijinWVDC.dll`, `.dll.a` / `.lib` import libs, `.a`), `nijinWVDC.exe`, headers, CMake/pkg-config |
 
 ---
 
