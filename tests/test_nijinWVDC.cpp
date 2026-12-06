@@ -1222,6 +1222,30 @@ void test_optional_real_corpus() {
                 b4.data(), info4.width, info4.height, roi16_b, src_cfa, r_ref, rcfa));
             CHECK(r_dir == r_ref);
             CHECK(std::memcmp(di_t.cfa_pattern, rcfa, 4) == 0);
+
+            // Mid-frame slice-crossing ROI & bottom trailing-tile ROI (verifies has_crop slice-window skipping).
+            if (info4.width >= 1024u && info4.height >= 1024u) {
+                const uint16_t mid_y = static_cast<uint16_t>((info4.height / 2u) - 17u);
+                const uint16_t roi16_mid[4] = {256u, mid_y, 512u, 384u};
+                troi.roi[0] = roi16_mid[0]; troi.roi[1] = roi16_mid[1];
+                troi.roi[2] = roi16_mid[2]; troi.roi[3] = roi16_mid[3];
+                CHECK(ds_t.decode_codestream(std::span<const uint8_t>(cs0), troi, r_dir, di_t, err));
+                CHECK(nijinwvdc::apply_bayer_crop(
+                    b4.data(), info4.width, info4.height, roi16_mid, src_cfa, r_ref, rcfa));
+                CHECK(r_dir == r_ref);
+                CHECK(std::memcmp(di_t.cfa_pattern, rcfa, 4) == 0);
+
+                const uint16_t bot_h = 196u;
+                const uint16_t bot_y = static_cast<uint16_t>(info4.height - bot_h);
+                const uint16_t roi16_bot[4] = {128u, bot_y, 512u, bot_h};
+                troi.roi[0] = roi16_bot[0]; troi.roi[1] = roi16_bot[1];
+                troi.roi[2] = roi16_bot[2]; troi.roi[3] = roi16_bot[3];
+                CHECK(ds_t.decode_codestream(std::span<const uint8_t>(cs0), troi, r_dir, di_t, err));
+                CHECK(nijinwvdc::apply_bayer_crop(
+                    b4.data(), info4.width, info4.height, roi16_bot, src_cfa, r_ref, rcfa));
+                CHECK(r_dir == r_ref);
+                CHECK(std::memcmp(di_t.cfa_pattern, rcfa, 4) == 0);
+            }
         }
     }
 
@@ -1592,6 +1616,45 @@ void test_focus_meta_parsing_and_dng_tags() {
         };
         check_dng_focus("nijin_dng_focus_fin.dng", 3.25f, false, 3250u, 1000u);
         check_dng_focus("nijin_dng_focus_inf.dng", 1000000.0f, true, 0xFFFFFFFFu, 1u);
+    }
+
+    // 5. EXIF 2.3 ISO > 65535 resolution (SensitivityType 34864 + SOS 34865 / REI 34866 / ISOSpeed 34867)
+    {
+        auto check_arw_high_iso = [&](uint16_t sens_type, uint16_t ext_tag, uint32_t ext_iso) {
+            auto arw = build_synth_arw_4tile_tiff();
+            if (arw.size() < 4096u) arw.resize(4096u, 0);
+            const size_t ifd0_off = arw.size();
+            const size_t exif_off = ifd0_off + 64u;
+            arw.resize(exif_off + 64u, 0);
+            put_le32(arw, 4, static_cast<uint32_t>(ifd0_off));
+            auto put_ent = [&](size_t base, size_t idx, uint16_t tag, uint16_t dt, uint32_t cnt, uint32_t val) {
+                size_t o = base + 2u + idx * 12u;
+                put_le16(arw, o + 0, tag); put_le16(arw, o + 2, dt);
+                put_le32(arw, o + 4, cnt); put_le32(arw, o + 8, val);
+            };
+            put_le16(arw, ifd0_off, 4u);
+            put_ent(ifd0_off, 0, 271, 2, 5, 48);
+            put_ent(ifd0_off, 1, 272, 2, 9, 54);
+            put_ent(ifd0_off, 2, 330, 4, 1, 64);
+            put_ent(ifd0_off, 3, 34665, 4, 1, static_cast<uint32_t>(exif_off));
+            put_le16(arw, exif_off, 3u);
+            put_ent(exif_off, 0, 34855, 3, 1, 65535u);
+            put_ent(exif_off, 1, 34864, 3, 1, sens_type);
+            put_ent(exif_off, 2, ext_tag, 4, 1, ext_iso);
+            std::string p = temp_file_path("nijin_arw_high_iso.arw");
+            CHECK(write_bytes(p, arw));
+            nijinwvdc::NevClipInfo clip;
+            nijinwvdc::NevFrameMeta meta;
+            CHECK(nijinwvdc::parse_nev_clip(p, clip, err));
+            CHECK(nijinwvdc::read_nev_frame_meta_and_codestream(clip, 0, meta, nullptr, err));
+            CHECK(meta.iso == ext_iso);
+            std::remove(p.c_str());
+        };
+        check_arw_high_iso(2u, 34866u, 72000u);
+        check_arw_high_iso(2u, 34866u, 80000u);
+        check_arw_high_iso(2u, 34866u, 102400u);
+        check_arw_high_iso(1u, 34865u, 72000u);
+        check_arw_high_iso(3u, 34867u, 102400u);
     }
 }
 

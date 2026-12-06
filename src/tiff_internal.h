@@ -418,6 +418,51 @@ bool read_tiff_ifd(
 uint32_t tag_as_u32(const TiffTagValue& tv, bool be);
 bool tag_as_rational(const TiffTagValue& tv, bool be, double& out);
 
+inline uint32_t resolve_exif_iso_u32(
+    uint32_t iso_34855,
+    uint32_t sens_34864,
+    uint32_t sos_34865,
+    uint32_t rei_34866,
+    uint32_t iso_34867) noexcept {
+    if (iso_34855 > 0u && iso_34855 < 65535u) {
+        return iso_34855;
+    }
+    switch (sens_34864) {
+        case 1u:
+            if (sos_34865 > 0u) return sos_34865;
+            break;
+        case 2u:
+            if (rei_34866 > 0u) return rei_34866;
+            break;
+        case 3u:
+            if (iso_34867 > 0u) return iso_34867;
+            break;
+        case 4u:
+            if (rei_34866 > 0u) return rei_34866;
+            if (sos_34865 > 0u) return sos_34865;
+            break;
+        case 5u:
+            if (iso_34867 > 0u) return iso_34867;
+            if (sos_34865 > 0u) return sos_34865;
+            break;
+        case 6u:
+            if (rei_34866 > 0u) return rei_34866;
+            if (iso_34867 > 0u) return iso_34867;
+            break;
+        case 7u:
+            if (rei_34866 > 0u) return rei_34866;
+            if (iso_34867 > 0u) return iso_34867;
+            if (sos_34865 > 0u) return sos_34865;
+            break;
+        default:
+            break;
+    }
+    if (rei_34866 > 0u) return rei_34866;
+    if (iso_34867 > 0u) return iso_34867;
+    if (sos_34865 > 0u) return sos_34865;
+    return iso_34855;
+}
+
 bool parse_sony_arw_tiff_reader(
     const RandomAccessReader& r,
     bool be,

@@ -98,6 +98,109 @@ inline uint64_t peek64z(const uint8_t* buf, size_t byte_len, size_t bit_pos) {
     return shift ? ((hi << shift) | (lo >> (8u - shift))) : hi;
 }
 
+// Register-resident 64-bit MSB-first bitreader for bit-exact hot entropy loops.
+struct FastMsbReader {
+    const uint8_t* base = nullptr;
+    size_t byte_len = 0;
+    size_t bits_max = 0;
+    size_t bit_pos = 0;
+    uint64_t buf = 0;
+    int avail = 0;
+
+    inline void init(const uint8_t* p, size_t len) noexcept {
+        base = p;
+        byte_len = len;
+        bits_max = len * 8u;
+        bit_pos = 0;
+        buf = 0;
+        avail = 0;
+    }
+
+    inline void refill(bool need60 = false) noexcept {
+        const size_t bi = bit_pos >> 3;
+        const unsigned sh = static_cast<unsigned>(bit_pos & 7u);
+        if (!need60) {
+            if (bi + 8u <= byte_len) [[likely]] {
+                buf = rd_be64_fast(base + bi) << sh;
+                avail = 64 - static_cast<int>(sh);
+                return;
+            }
+        } else {
+            if (bi + 9u <= byte_len) [[likely]] {
+                const uint64_t hi = rd_be64_fast(base + bi);
+                const uint64_t lo = base[bi + 8u];
+                buf = sh ? ((hi << sh) | (lo >> (8u - sh))) : hi;
+                avail = 64;
+                return;
+            }
+        }
+        if (bit_pos >= bits_max) {
+            buf = 0;
+            avail = 0;
+            return;
+        }
+        const size_t rem = bits_max - bit_pos;
+        avail = static_cast<int>(rem < 64u ? rem : 64u);
+        buf = peek64z(base, byte_len, bit_pos);
+    }
+
+    inline void consume(int n) noexcept {
+        buf = (n < 64) ? (buf << static_cast<unsigned>(n)) : 0ULL;
+        bit_pos += static_cast<size_t>(n);
+        avail -= n;
+    }
+};
+
+constexpr uint8_t kNibToLaneMask[16] = {
+    0, 8, 4, 12, 2, 10, 6, 14, 1, 9, 5, 13, 3, 11, 7, 15,
+};
+
+constexpr uint8_t kNibPop[16] = {
+    0, 1, 1, 2, 1, 2, 2, 3, 1, 2, 2, 3, 2, 3, 3, 4,
+};
+
+struct Nib1Lut {
+    // 0 -> -m, 1 -> 0, 2 -> +m for [nib][s_nib][lane]
+    uint8_t code[16][16][4];
+};
+
+consteval Nib1Lut make_nib1_lut() noexcept {
+    Nib1Lut t{};
+    for (unsigned nib = 0; nib < 16u; ++nib) {
+        const unsigned nzmask = kNibToLaneMask[nib];
+        for (unsigned sn = 0; sn < 16u; ++sn) {
+            const unsigned neg = detail::kSignExpandTable.mask[nzmask][sn];
+            for (unsigned j = 0; j < 4u; ++j) {
+                if ((nzmask & (1u << j)) == 0u) {
+                    t.code[nib][sn][j] = 1u;
+                } else {
+                    t.code[nib][sn][j] = (neg & (1u << j)) ? 0u : 2u;
+                }
+            }
+        }
+    }
+    return t;
+}
+
+inline constexpr Nib1Lut kNib1Lut = make_nib1_lut();
+
+struct Deint2Lut {
+    uint8_t r[256][4];
+};
+
+consteval Deint2Lut make_deint2_lut() noexcept {
+    Deint2Lut t{};
+    for (unsigned b8 = 0; b8 < 256u; ++b8) {
+        t.r[b8][0] = static_cast<uint8_t>(((b8 >> 6) & 2u) | ((b8 >> 3) & 1u));
+        t.r[b8][1] = static_cast<uint8_t>(((b8 >> 5) & 2u) | ((b8 >> 2) & 1u));
+        t.r[b8][2] = static_cast<uint8_t>(((b8 >> 4) & 2u) | ((b8 >> 1) & 1u));
+        t.r[b8][3] = static_cast<uint8_t>(((b8 >> 3) & 2u) | (b8 & 1u));
+    }
+    return t;
+}
+
+inline constexpr Deint2Lut kDeint2Lut = make_deint2_lut();
+
 inline uint32_t read_bits_msb(const uint8_t* buf, size_t byte_len, size_t& bit_pos, int n_bits) {
     if (n_bits <= 0) {
         return 0;
@@ -1005,14 +1108,12 @@ bool decode_single_slice_entropy_and_hdwt(
             const uint8_t* const gcli_sub = sig_sub + sig_B;
             const uint8_t* const data_sub = gcli_sub + gcli_B;
             const uint8_t* const sign_sub = data_sub + data_B;
-            const size_t gcli_bits_max = gcli_B * 8u;
-            const size_t data_bits_max = data_B * 8u;
-            const size_t sign_bits_max = sign_B * 8u;
 
             size_t s_bp = 0;
-            size_t g_bp = 0;
-            size_t d_bp = 0;
-            size_t sgn_bp = 0;
+            FastMsbReader gr, dr, sr;
+            gr.init(gcli_sub, gcli_B);
+            dr.init(data_sub, data_B);
+            sr.init(sign_sub, sign_B);
 
             for (int si = 0; si < geom.pkt_seg_count[pkt_idx]; ++si) {
                 const SegmentDesc& sd = geom.segs[geom.pkt_seg_ids[pkt_idx][si]];
@@ -1026,16 +1127,21 @@ bool decode_single_slice_entropy_and_hdwt(
                 const uint8_t* const g_ref = ww.gcli_buf.data() + sd.pv_ofs_grp;
                 int32_t* const coeff_dst = ww.seg_bufs[sd.seg_id].data();
 
-                // 1. Decode GCLI values into gcli_buf
+                // 1. Decode GCLI values into gcli_buf using register-resident MSB bitreader
                 if (pkt_is_raw) {
                     for (int cg = 0; cg < sd.len_grp; ++cg) {
-                        if (g_bp + 4u > gcli_bits_max) {
-                            return false;
+                        if (gr.avail < 4) [[unlikely]] {
+                            gr.refill(false);
+                            if (gr.avail < 4) [[unlikely]] {
+                                return false;
+                            }
                         }
-                        g_out[cg] = static_cast<uint8_t>(
-                            read_bits_msb(gcli_sub, gcli_B, g_bp, 4));
+                        g_out[cg] = static_cast<uint8_t>(gr.buf >> 60);
+                        gr.consume(4);
                     }
                 } else {
+                    const int max_u = 2 * bw;
+                    const bool k_ok = (k <= bw) && (bw >= 15);
                     for (int sg = 0; sg < sd.sig_groups; ++sg) {
                         const int cg0 = sg * 8;
                         const int cnt = std::min(8, sd.len_grp - cg0);
@@ -1044,38 +1150,52 @@ bool decode_single_slice_entropy_and_hdwt(
                             all_z = ((sig_sub[s_bp >> 3] >> (7u - (s_bp & 7u))) & 1u) != 0;
                             ++s_bp;
                         }
+                        if (!all_z && cnt == 8 && k_ok) {
+                            if (gr.avail < 8) [[unlikely]] {
+                                gr.refill(false);
+                            }
+                            if (gr.avail >= 8 && (gr.buf >> 56) == 0ULL) {
+                                gr.consume(8);
+                                all_z = true;
+                            }
+                        }
                         if (all_z) {
                             if (!use_vpred) {
                                 std::memset(g_out + cg0, static_cast<uint8_t>(k), static_cast<size_t>(cnt));
                             } else {
-                                for (int i = 0; i < cnt; ++i) {
-                                    const int ref = static_cast<int>(g_ref[cg0 + i]);
-                                    g_out[cg0 + i] = static_cast<uint8_t>(std::max(ref, k));
+#if NIJIN_ARM_NEON
+                                if (cnt == 8) {
+                                    vst1_u8(g_out + cg0,
+                                            vmax_u8(vld1_u8(g_ref + cg0), vdup_n_u8(static_cast<uint8_t>(k))));
+                                } else
+#elif NIJIN_X86_64
+                                if (cnt == 8) {
+                                    const __m128i vr = _mm_loadl_epi64(
+                                        reinterpret_cast<const __m128i*>(g_ref + cg0));
+                                    const __m128i vk = _mm_set1_epi8(static_cast<char>(k));
+                                    _mm_storel_epi64(reinterpret_cast<__m128i*>(g_out + cg0),
+                                                     _mm_max_epu8(vr, vk));
+                                } else
+#endif
+                                {
+                                    for (int i = 0; i < cnt; ++i) {
+                                        const int ref = static_cast<int>(g_ref[cg0 + i]);
+                                        g_out[cg0 + i] = static_cast<uint8_t>(std::max(ref, k));
+                                    }
                                 }
                             }
                         } else {
                             for (int i = 0; i < cnt; ++i) {
-                                int u = 0;
-                                while (true) {
-                                    if (g_bp >= gcli_bits_max) {
-                                        return false;
-                                    }
-                                    const uint64_t w = peek64z(gcli_sub, gcli_B, g_bp);
-                                    const int ones = count_leading_ones_64(w);
-                                    const size_t avail = gcli_bits_max - g_bp;
-                                    if (static_cast<size_t>(ones) >= avail) {
-                                        return false;
-                                    }
-                                    u += ones;
-                                    if (u > 2 * bw) {
-                                        return false;
-                                    }
-                                    if (ones < 64) {
-                                        g_bp += static_cast<size_t>(ones) + 1u;
-                                        break;
-                                    }
-                                    g_bp += 64u;
+                                // bw <= 20 => max_u = 2*bw <= 40 => max valid unary code <= 41 bits;
+                                // refill(false) provides >= 57 bits away from EOF, eliminating any refill loop.
+                                if (gr.avail < 41) [[unlikely]] {
+                                    gr.refill(false);
                                 }
+                                const int u = count_leading_ones_64(gr.buf);
+                                if (u >= gr.avail || u > max_u) [[unlikely]] {
+                                    return false;
+                                }
+                                gr.consume(u + 1);
                                 const int ref = use_vpred ? static_cast<int>(g_ref[cg0 + i]) : 0;
                                 const int t = std::max(ref, k);
                                 const int dl = t - k;
@@ -1098,29 +1218,85 @@ bool decode_single_slice_entropy_and_hdwt(
                     }
                 }
 
-                // 2. Branchless SWAR 4-lane magnitude unpack, uniform dequantization, and signs
+                // 2. Fast magnitude unpack, uniform dequantization, and signs
                 const unsigned q_shift = static_cast<unsigned>(16 - k);
+                const uint64_t k_rep = static_cast<uint64_t>(static_cast<uint8_t>(k)) * 0x0101010101010101ULL;
+                const uint32_t m_one = (kUniformDqMul[0] >> q_shift) << fq;
+                const int32_t m1_lut[3] = {-static_cast<int32_t>(m_one), 0, static_cast<int32_t>(m_one)};
+                const uint32_t m2_lut[4] = {
+                    0u,
+                    ((1u * kUniformDqMul[1]) >> q_shift) << fq,
+                    ((2u * kUniformDqMul[1]) >> q_shift) << fq,
+                    ((3u * kUniformDqMul[1]) >> q_shift) << fq,
+                };
                 for (int cg = 0; cg < sd.len_grp; ++cg) {
+                    if (cg + 8 <= sd.len_grp) {
+                        uint64_t g8 = 0;
+                        std::memcpy(&g8, g_out + cg, 8);
+                        if (g8 == k_rep) {
+                            std::memset(coeff_dst + 4 * cg, 0, 32u * sizeof(int32_t));
+                            cg += 7;
+                            continue;
+                        }
+                    }
                     const int n_bits = static_cast<int>(g_out[cg]) - k;
                     int32_t* const d4 = coeff_dst + 4 * cg;
                     if (n_bits <= 0) {
                         d4[0] = d4[1] = d4[2] = d4[3] = 0;
                         continue;
                     }
-                    if (n_bits > 15 || d_bp + static_cast<size_t>(n_bits) * 4u > data_bits_max) [[unlikely]] {
+                    if (n_bits > 15) [[unlikely]] {
                         return false;
                     }
-                    const uint64_t dw = peek64z(data_sub, data_B, d_bp);
-                    d_bp += static_cast<size_t>(n_bits) * 4u;
+                    const int bits4 = n_bits * 4;
+                    if (dr.avail < bits4) [[unlikely]] {
+                        dr.refill(bits4 > 57);
+                        if (dr.avail < bits4) [[unlikely]] {
+                            return false;
+                        }
+                    }
+                    const uint64_t dw = dr.buf;
+                    dr.consume(bits4);
 
-                    uint32_t r[4];
-                    deinterleave_4lanes_msb(dw, n_bits, r);
+                    if (n_bits == 1) {
+                        const uint32_t nib = static_cast<uint32_t>(dw >> 60);
+                        if (nib == 0u || m_one == 0u) {
+                            d4[0] = d4[1] = d4[2] = d4[3] = 0;
+                            continue;
+                        }
+                        const int nz_cnt = static_cast<int>(kNibPop[nib]);
+                        if (sr.avail < nz_cnt) [[unlikely]] {
+                            sr.refill(false);
+                            if (sr.avail < nz_cnt) [[unlikely]] {
+                                return false;
+                            }
+                        }
+                        const uint32_t s_nib = static_cast<uint32_t>(sr.buf >> 60);
+                        sr.consume(nz_cnt);
+                        const uint8_t* const sg = kNib1Lut.code[nib][s_nib & 15u];
+                        d4[0] = m1_lut[sg[0]];
+                        d4[1] = m1_lut[sg[1]];
+                        d4[2] = m1_lut[sg[2]];
+                        d4[3] = m1_lut[sg[3]];
+                        continue;
+                    }
 
-                    const uint32_t mul = kUniformDqMul[n_bits - 1];
-                    const uint32_t m0 = ((r[0] * mul) >> q_shift) << fq;
-                    const uint32_t m1 = ((r[1] * mul) >> q_shift) << fq;
-                    const uint32_t m2 = ((r[2] * mul) >> q_shift) << fq;
-                    const uint32_t m3 = ((r[3] * mul) >> q_shift) << fq;
+                    uint32_t m0, m1, m2, m3;
+                    if (n_bits == 2) {
+                        const uint8_t* const rr = kDeint2Lut.r[static_cast<uint32_t>(dw >> 56)];
+                        m0 = m2_lut[rr[0]];
+                        m1 = m2_lut[rr[1]];
+                        m2 = m2_lut[rr[2]];
+                        m3 = m2_lut[rr[3]];
+                    } else {
+                        uint32_t r[4];
+                        deinterleave_4lanes_msb(dw, n_bits, r);
+                        const uint32_t mul = kUniformDqMul[n_bits - 1];
+                        m0 = ((r[0] * mul) >> q_shift) << fq;
+                        m1 = ((r[1] * mul) >> q_shift) << fq;
+                        m2 = ((r[2] * mul) >> q_shift) << fq;
+                        m3 = ((r[3] * mul) >> q_shift) << fq;
+                    }
                     const uint32_t nzmask =
                         (m0 != 0u ? 1u : 0u) |
                         (m1 != 0u ? 2u : 0u) |
@@ -1131,12 +1307,14 @@ bool decode_single_slice_entropy_and_hdwt(
                         continue;
                     }
                     const int nz_cnt = std::popcount(nzmask);
-                    if (sgn_bp + static_cast<size_t>(nz_cnt) > sign_bits_max) [[unlikely]] {
-                        return false;
+                    if (sr.avail < nz_cnt) [[unlikely]] {
+                        sr.refill(false);
+                        if (sr.avail < nz_cnt) [[unlikely]] {
+                            return false;
+                        }
                     }
-                    const uint32_t s_nib = static_cast<uint32_t>(
-                        peek64z(sign_sub, sign_B, sgn_bp) >> 60);
-                    sgn_bp += static_cast<size_t>(nz_cnt);
+                    const uint32_t s_nib = static_cast<uint32_t>(sr.buf >> 60);
+                    sr.consume(nz_cnt);
 
                     const uint8_t neg_mask = detail::kSignExpandTable.mask[nzmask][s_nib & 15u];
                     const int32_t n0 = -static_cast<int32_t>(neg_mask & 1u);
@@ -1150,9 +1328,9 @@ bool decode_single_slice_entropy_and_hdwt(
                 }
             }
 
-            if (((g_bp + 7u) >> 3) != gcli_B ||
-                ((d_bp + 7u) >> 3) != data_B ||
-                ((sgn_bp + 7u) >> 3) != sign_B) {
+            if (((gr.bit_pos + 7u) >> 3) != gcli_B ||
+                ((dr.bit_pos + 7u) >> 3) != data_B ||
+                ((sr.bit_pos + 7u) >> 3) != sign_B) {
                 return false;
             }
             cur += payload_total;
@@ -2301,12 +2479,27 @@ bool decode_ticoraw_bayer_strided(
     int32_t* const plane_yh = plane_base + 3u * plane_elems;
 
     // Stage 1: Dynamic slice-stealing entropy decode + 1D horizontal IDWT
+    // When `has_crop` is active, restrict slice decoding to the vertical 5/3 IDWT support window!
+    int s_beg = 0;
+    int s_end = geom.n_slices;
+    if (has_crop && geom.precs_per_slice > 0) {
+        const int active_qh = geom.full_h / 2;
+        const int cq_beg = static_cast<int>(crop->y >> 1);
+        const int cq_end = static_cast<int>(std::min<uint32_t>(
+            static_cast<uint32_t>(active_qh), (crop->y + crop->h + 1u) >> 1));
+        const int p_beg = std::max(0, ((std::max(0, cq_beg - 2)) >> 1) - 2);
+        const int p_end = std::min(n_prec - 1, ((cq_end + 2) >> 1) + 2);
+        s_beg = std::clamp(p_beg / geom.precs_per_slice, 0, geom.n_slices);
+        s_end = std::clamp((p_end / geom.precs_per_slice) + 1, s_beg, geom.n_slices);
+    }
+    const size_t n_active_slices = static_cast<size_t>(std::max(0, s_end - s_beg));
     std::atomic<int> err_flag{0};
-    pool.parallel_chunks(static_cast<size_t>(geom.n_slices), 1u, threads,
-                         [&](size_t s0, size_t s1, int worker_idx) {
+    pool.parallel_chunks(n_active_slices, 1u, threads,
+                         [&](size_t s0_rel, size_t s1_rel, int worker_idx) {
         SliceWorkBuf& ww = arena.workers[static_cast<size_t>(worker_idx)];
         ww.ensure_stage1(geom);
-        for (size_t s = s0; s < s1; ++s) {
+        for (size_t s_rel = s0_rel; s_rel < s1_rel; ++s_rel) {
+            const size_t s = static_cast<size_t>(s_beg) + s_rel;
             if (err_flag.load(std::memory_order_relaxed) != 0) [[unlikely]] {
                 return;
             }

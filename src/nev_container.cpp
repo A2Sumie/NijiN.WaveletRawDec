@@ -758,14 +758,23 @@ bool parse_tiff_raw_clip(
             double exif_subj_dist_m = 0.0;
             bool exif_subj_inf = false;
             double mn_manual_dist_m = 0.0;
+            uint32_t iso_34855 = 0u, sens_34864 = 0u, sos_34865 = 0u, rei_34866 = 0u, iso_34867 = 0u;
             for (const auto& tv : exif) {
                 double rval = 0.0;
                 if (tv.tag == 33434 && tag_as_rational(tv, be, rval)) {
                     meta.exposure_time_s = static_cast<float>(rval);
                 } else if (tv.tag == 33437 && tag_as_rational(tv, be, rval)) {
                     meta.fnumber = static_cast<float>(rval);
-                } else if ((tv.tag == 34855 || tv.tag == 34866) && meta.iso == 0) {
-                    meta.iso = tag_as_u32(tv, be);
+                } else if (tv.tag == 34855) {
+                    iso_34855 = tag_as_u32(tv, be);
+                } else if (tv.tag == 34864) {
+                    sens_34864 = tag_as_u32(tv, be);
+                } else if (tv.tag == 34865) {
+                    sos_34865 = tag_as_u32(tv, be);
+                } else if (tv.tag == 34866) {
+                    rei_34866 = tag_as_u32(tv, be);
+                } else if (tv.tag == 34867) {
+                    iso_34867 = tag_as_u32(tv, be);
                 } else if (tv.tag == 37382 && tv.dtype == 5 && tv.data.size() >= 8) {
                     uint32_t num = rd_u32_e(tv.data.data(), be);
                     uint32_t den = rd_u32_e(tv.data.data() + 4, be);
@@ -809,6 +818,11 @@ bool parse_tiff_raw_clip(
                         }
                     }
                 }
+            }
+            const uint32_t resolved_iso =
+                detail::resolve_exif_iso_u32(iso_34855, sens_34864, sos_34865, rei_34866, iso_34867);
+            if (resolved_iso > 0u && (meta.iso == 0u || meta.iso >= 65535u)) {
+                meta.iso = resolved_iso;
             }
             if (!clip.nikon_lens_data.empty()) {
                 detail::decode_nikon_lens_data(
