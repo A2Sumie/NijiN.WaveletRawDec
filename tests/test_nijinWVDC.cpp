@@ -666,6 +666,56 @@ void test_dng_roundtrip_synthetic() {
     verify_dng_case("nijin_selftest_split.dng", split_blk, false);
 }
 
+void test_dng_forward_matrix() {
+    const std::vector<uint16_t> pixels(16u * 16u, 1008u);
+
+    // Reads ForwardMatrix1 (50964) back from a DNG; false when the tag is absent.
+    auto read_forward = [&](const nijinwvdc::DngWriteOptions& opts, double out[9]) {
+        std::vector<uint8_t> raw;
+        std::string err;
+        CHECK(nijinwvdc::encode_cfa_dng_memory(pixels.data(), opts, raw, err));
+        const uint32_t ifd_off = rd_le32(&raw[4]);
+        const uint16_t cnt = rd_le16(&raw[ifd_off]);
+        for (uint16_t i = 0; i < cnt; ++i) {
+            const uint8_t* ent = &raw[ifd_off + 2 + static_cast<size_t>(i) * 12];
+            if (rd_le16(ent) != 50964) continue;
+            CHECK(rd_le16(ent + 2) == 10 && rd_le32(ent + 4) == 9);
+            const uint32_t vo = rd_le32(ent + 8);
+            for (int k = 0; k < 9; ++k) {
+                out[k] = static_cast<double>(static_cast<int32_t>(rd_le32(&raw[vo + 8 * k]))) / rd_le32(&raw[vo + 8 * k + 4]);
+            }
+            return true;
+        }
+        return false;
+    };
+
+    nijinwvdc::DngWriteOptions opts;
+    opts.width = 16;
+    opts.height = 16;
+    opts.make = "NIKON CORPORATION";
+    opts.model = "NIKON Z 8";
+    CHECK(nijinwvdc::lookup_camera_d65_colormatrix(opts.make, opts.model, opts.color_matrix1));
+
+    // DNG: white-balanced camera white (1, 1, 1) must land on the D50 white point.
+    double fm[9] = {};
+    CHECK(read_forward(opts, fm));
+    const double d50[3] = {0.9642, 1.0, 0.8252};
+    for (int r = 0; r < 3; ++r) {
+        CHECK(std::abs(fm[3 * r] + fm[3 * r + 1] + fm[3 * r + 2] - d50[r]) < 1e-3);
+    }
+
+    // A caller's own ColorMatrix1 must not be overruled by the built-in forward matrix.
+    nijinwvdc::DngWriteOptions own = opts;
+    own.color_matrix1[0] += 0.1;
+    CHECK(!read_forward(own, fm));
+
+    // No measurement for other bodies: no tag.
+    nijinwvdc::DngWriteOptions z9 = opts;
+    z9.model = "NIKON Z 9";
+    nijinwvdc::lookup_camera_d65_colormatrix(z9.make, z9.model, z9.color_matrix1);
+    CHECK(!read_forward(z9, fm));
+}
+
 void write_be32_u8(std::vector<uint8_t>& buf, uint32_t v) {
     buf.push_back(static_cast<uint8_t>((v >> 24) & 0xFFu));
     buf.push_back(static_cast<uint8_t>((v >> 16) & 0xFFu));
@@ -1901,6 +1951,7 @@ int main() {
     test_arw6_synthetic_1tile_and_4tile();
     test_arw6_a7rvi_0000_bps12_asymmetric_and_multitile();
     test_dng_roundtrip_synthetic();
+    test_dng_forward_matrix();
     test_session_reader_postproc_and_threading();
     test_optional_real_corpus();
     test_cpp20_spans_and_direct_roi();
