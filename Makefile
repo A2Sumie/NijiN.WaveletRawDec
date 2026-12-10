@@ -12,7 +12,8 @@ ifeq ($(UNAME_S),Darwin)
     RPATH_FLAG  := -Wl,-rpath,@executable_path
 else
     SHLIB_EXT   := so
-    SHLIB_FLAGS := -shared -Wl,-soname,libnijinWVDC.so.0
+    SONAME      := libnijinWVDC.so.0
+    SHLIB_FLAGS := -shared -Wl,-soname,$(SONAME)
     RPATH_FLAG  := -Wl,-rpath,'$$ORIGIN'
 endif
 
@@ -53,6 +54,7 @@ $(STATIC_LIB): $(STATIC_OBJS)
 
 $(SHARED_LIB): $(SHARED_OBJS)
 	$(CXX) $(SHLIB_FLAGS) $(SHARED_OBJS) -lpthread -lm -o $@
+	$(if $(SONAME),ln -sf $(notdir $@) $(BUILD)/$(SONAME))
 
 $(TARGET): src/main.cpp $(STATIC_LIB) $(HDRS) | $(BUILD)
 	$(CXX) $(CXXFLAGS) -DNIJINWVDC_STATIC src/main.cpp $(STATIC_LIB) -lpthread -lm -o $@
