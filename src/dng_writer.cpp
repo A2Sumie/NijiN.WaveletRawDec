@@ -252,6 +252,31 @@ bool lookup_nikon_d65_colormatrix(std::string_view model, double out_cm[9]) {
     return false;
 }
 
+namespace {
+
+// ForwardMatrix1 (white-balanced camera RGB -> XYZ D50), measured from Z 8 .NEV clips and the N-Log
+// proxies the camera writes beside them. Only bodies that were measured are listed.
+bool lookup_forward_matrix(const DngWriteOptions& opts, double out_fm[9]) {
+    static constexpr CameraMatrixEntry kTable[] = {
+        {"z 8", { 0.6031, 0.4482, -0.0871, 0.1970, 1.1182, -0.3152, -0.0157, -0.1207, 0.9616}},
+    };
+    // A caller's own ColorMatrix1 wins: readers would prefer the forward matrix over it.
+    double builtin[9];
+    if (!lookup_camera_d65_colormatrix(opts.make, opts.model, builtin) ||
+        std::memcmp(builtin, opts.color_matrix1, sizeof(builtin)) != 0) {
+        return false;
+    }
+    for (const auto& ent : kTable) {
+        if (contains_ci_ascii(opts.model, ent.key)) {
+            std::memcpy(out_fm, ent.cm, sizeof(ent.cm));
+            return true;
+        }
+    }
+    return false;
+}
+
+} // namespace
+
 bool lookup_camera_d65_colormatrix(std::string_view make, std::string_view model, double out_cm[9]) {
     if (contains_ci_ascii(make, "sony") ||
         contains_ci_ascii(model, "ilce-") ||
@@ -515,6 +540,15 @@ bool build_cfa_dng_header(
         b.add(50728, T_RATIONAL, 3, asn);                  // AsShotNeutral
     }
     b.add_u16(50778, 21u);                                 // CalibrationIlluminant1 = D65
+    double forward[9];
+    if (lookup_forward_matrix(opts, forward)) {
+        uint8_t fm1[72];
+        for (int i = 0; i < 9; ++i) {
+            put_le32(fm1 + 8 * i, static_cast<uint32_t>(std::llround(forward[i] * 10000.0)));
+            put_le32(fm1 + 8 * i + 4, 10000u);
+        }
+        b.add(50964, T_SRATIONAL, 9, fm1);                 // ForwardMatrix1 (balanced Cam->XYZ D50)
+    }
 
     // Verify strictly ascending TIFF tags
     for (size_t i = 1; i < b.entries.size(); ++i) {
